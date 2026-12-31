@@ -21,6 +21,12 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.4
+
+- Loading screen like the PC game: the "Grand Theft Auto San Andreas" logo is no longer part of the pictures (it was baked in at 57% of the picture height, so on a phone it filled ~63% of the screen and the loading bar ran over "San Andreas"). The 24 `mobilesc*.png` pictures now come without it, and the logo is its own layer (`pc/lds/pclogo.png`), drawn bottom left at 34% of the screen height with the loading bar right under it, as wide as the logo (as in the PC screenshot `ymzwv4wpd8p81.jpg`).
+- `LogoHeight=0.34` in the ini sets the logo size; `LogoHeight=0` switches the separate logo off (for your own pictures that already have a logo).
+- The vignette (darker edges / bottom) over the pictures was removed.
+
 ## New in 1.3.3
 
 - Fixed: the crash while a saved / new game loads (SIGSEGV in `OS_FileGetPosition`, called from `CFileMgr::ReadLine` <- `CFileLoader::LoadLine` <- `CFileLoader::LoadScene` <- `CFileLoader::LoadLevel("gta.dat")`). A map or data file that gta.dat lists but that is not on the device (in the reported log `data\maps\custom.ipl`) gave a NULL file handle that the game reads without checking. PCMenu now logs `data file missing: "..."` and reads such a file as empty, so the game keeps loading. `FileGuard=0` in the ini switches this off.

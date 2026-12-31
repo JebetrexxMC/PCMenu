@@ -27,6 +27,7 @@ static int   g_cfgSplashLast   = 27;
 static float g_cfgSplashSec    = 5.0f;    // SplashSeconds
 static bool  g_cfgSplashRandom = false;   // Order=Random | Sequential
 static bool  g_cfgProgressBar  = true;    // ProgressBar=1
+static float g_cfgLogoHeight   = 0.34f;   // LogoHeight (1.3.4): the PC logo (pc/lds/pclogo.png) height as a part of the screen height, 0 = no separate logo
 static bool  g_cfgLoadMusic    = false;   // LoadingMusic=1: ldsc.mp3 while loading
 static int   g_cfgSplashPreload = 3;      // SplashPreload=1..8: pictures prepared (main thread) per loading screen
 static int   g_cfgSplashFit    = 0;       // SplashFit=Fill | Fit | PC (1.2.3 default Fill: the picture covers the screen, like the reference)
@@ -49,6 +50,7 @@ static void ExtraConfig(const std::string& k, const std::string& v)
     else if(k == "SplashSeconds")      { float f = (float)atof(v.c_str()); g_cfgSplashSec = (f >= 0.5f && f <= 120.0f) ? f : 5.0f; }
     else if(k == "Order")              { std::string u = Upper(v); g_cfgSplashRandom = (u == "RANDOM" || u == "1"); }
     else if(k == "ProgressBar")        g_cfgProgressBar = i != 0;
+    else if(k == "LogoHeight")         g_cfgLogoHeight = std::min(0.8f, std::max(0.0f, (float)atof(v.c_str())));
     else if(k == "LoadingMusic")       g_cfgLoadMusic = i != 0;
     else if(k == "SplashPreload")      g_cfgSplashPreload = std::min(8, std::max(1, i));
     else if(k == "LoadingText")        g_cfgLoadText = i != 0;
@@ -697,6 +699,30 @@ static void DrawSplash(void* tex, const PicRect& r, uint8_t a)
     if(y0 < 0) { v0 = -y0 / (r.y1 - r.y0); v1 = 1 - v0; y0 = 0; y1 = L.H; }
     DrawTex(tex, x0, y0, x1, y1, u0, v0, u1, v1, Col{ 255, 255, 255, a });
 }
+/* 1.3.4: the PC logo. The mobilesc pictures had the logo baked in at 57% of the picture height, so on a phone it came out
+   at ~63% of the screen and the bar ran over "San Andreas". The pictures now come without it and the logo is a separate
+   layer (pc/lds/pclogo.png, 512x512, the logo at 24..341 x 24..315 with its soft shadow around it), drawn as on the PC
+   (ymzwv4wpd8p81.jpg): the logo bottom left at ~34% of the screen height and the bar right under it, as wide as the logo. */
+static void* g_lsLogo = NULL; static bool g_lsLogoTried = false;
+struct LogoBox { float gx0, gy0, gx1, gy1; bool ok; };     // the logo letters on screen (without the shadow)
+static const float LOGO_TEX = 512.0f, LOGO_GX0 = 24, LOGO_GY0 = 24, LOGO_GX1 = 341, LOGO_GY1 = 315;
+static LogoBox LogoPlace()
+{
+    LogoBox b = { 0, 0, 0, 0, false };
+    if(!g_lsLogo || g_cfgLogoHeight <= 0.01f) return b;
+    float gh = L.H * g_cfgLogoHeight, k = gh / (LOGO_GY1 - LOGO_GY0), gw = (LOGO_GX1 - LOGO_GX0) * k;
+    b.gx0 = std::max(L.W * 0.075f, L.H * 0.12f);                         // PC: 8.7% of a 4:3 frame from the left
+    b.gy1 = L.H * 0.886f;                                                 // PC: the logo ends at 88.6% of the height
+    b.gy0 = b.gy1 - gh; b.gx1 = b.gx0 + gw; b.ok = true;
+    return b;
+}
+static void DrawLogo(const LogoBox& b, uint8_t a)
+{
+    if(!b.ok) return;
+    float k = (b.gy1 - b.gy0) / (LOGO_GY1 - LOGO_GY0);
+    float x0 = b.gx0 - LOGO_GX0 * k, y0 = b.gy0 - LOGO_GY0 * k, x1 = x0 + LOGO_TEX * k, y1 = y0 + LOGO_TEX * k;
+    DrawTex(g_lsLogo, x0, y0, x1, y1, 0, 0, 1, 1, Col{ 255, 255, 255, a });
+}
 static float LoadPercent()
 {
     float p = 0; if(g_pLsPercent) SafeCopy(g_pLsPercent, &p, sizeof(p));
@@ -711,6 +737,13 @@ static void DrawProgressBar(const PicRect& r, uint8_t a)
     float x0 = L.W * 0.078f, x1 = L.W * 0.36f;
     float y0 = L.H * 0.913f, y1 = y0 + std::max(7.0f, L.H * 0.019f);
     (void)r;
+    LogoBox lb = LogoPlace();
+    if(lb.ok)                                                // 1.3.4: PC: under the logo, as wide as the logo, a thin bar
+    {
+        x0 = lb.gx0 + (lb.gx1 - lb.gx0) * 0.005f; x1 = lb.gx1 - (lb.gx1 - lb.gx0) * 0.005f;
+        y0 = lb.gy1 + L.H * 0.030f; y1 = y0 + std::max(6.0f, L.H * 0.014f);
+        if(y1 > L.H - 4) { y1 = L.H - 4; y0 = y1 - std::max(6.0f, L.H * 0.014f); }
+    }
     float b = std::max(1.5f, (y1 - y0) / 6.0f);
     FillRect(x0 - b, y0 - b, x1 + b, y1 + b, Col{ 0, 0, 0, a });
     float fx = x0 + (x1 - x0) * frac;
@@ -858,6 +891,13 @@ static void LsFill(bool all)
     if(!g_cfgLoadScreen || !OnGameThread() || LsInUse()) return;
     if(!g_lsScanned) ScanSplashes();
     if(g_lsAvail.empty()) return;                            // no mobilesc*.png at all: the stock screen stays
+    if(!g_lsLogoTried && g_cfgLogoHeight > 0.01f)            // 1.3.4: the separate PC logo, read once and kept
+    {
+        g_lsLogoTried = true;
+        if(FileExists(g_dirPC + "pc/lds/pclogo.png")) g_lsLogo = LoadPNG("pc/lds/pclogo.png");
+        LOGI("PC loading screen logo: %s", g_lsLogo ? "pc/lds/pclogo.png" : "none (the pictures keep their own logo)");
+        if(!all) return;                                     // one picture per frame
+    }
     if(!g_lsReady)                                           // the set was shown (or never made): start a new one
     {
         FreeSplashSet();
@@ -949,7 +989,8 @@ static void DrawPcScreen(int n)
         float k = std::min(1.0f, (t - (holdMs - fadeMs)) / fadeMs);
         DrawSplash(nxt, SplashRect(nxt), (uint8_t)(255.0f * k));
     }
-    DrawVignette(ai);                                       // 1.2.3: the Rust style darker edges / bottom
+    // 1.3.4: no vignette (darker edges) any more: the picture is shown as it is
+    DrawLogo(LogoPlace(), ai);
     if(g_cfgProgressBar) DrawProgressBar(r, ai);
     // 1.3.2: no tip / loading step / percent text (removed on request)
     fnRenderState(RS_ZTEST, (void*)1);

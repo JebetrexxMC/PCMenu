@@ -1505,6 +1505,16 @@ int main()
           CHECK(fabsf(bx0 - 276) < 4 && fabsf(bx1 - 465) < 4 && fabsf(by0 - 614) < 3);                                  // under the logo, bottom left (PC: 273, 613)
           g_cfgSplashFit = 0; r = SplashRect(NULL); CHECK(r.x0 == 0 && r.x1 == 1600 && r.y0 < 0);     // Fill crops top / bottom
           g_cfgSplashFit = 2; L.W = kw; L.H = kh; }
+        // 1.3.4: the separate PC logo (34% of the height, bottom left) and the bar right under it, never over it
+        { float kw = L.W, kh = L.H; static int lg; void* keep = g_lsLogo; g_lsLogo = &lg;
+          float dims[][2] = { {1600, 720}, {1280, 720}, {2400, 1080}, {1024, 768} };
+          for(auto& d : dims) { L.W = d[0]; L.H = d[1]; LogoBox b = LogoPlace(); CHECK(b.ok);
+            CHECK(fabsf((b.gy1 - b.gy0) - 0.34f * L.H) < 1 && b.gx0 > 0 && b.gy1 < L.H * 0.9f);
+            float by0 = b.gy1 + L.H * 0.030f, by1 = by0 + std::max(6.0f, L.H * 0.014f);
+            CHECK(by0 > b.gy1 && by1 < L.H - 3); }
+          L.W = 1600; L.H = 720; { LogoBox b = LogoPlace(); CHECK(fabsf(b.gx0 - 120) < 1 && fabsf(b.gy0 - 393.1f) < 1 && fabsf(b.gy1 - 637.9f) < 1); }
+          g_cfgLogoHeight = 0; CHECK(!LogoPlace().ok); g_cfgLogoHeight = 0.34f;
+          g_lsLogo = keep; L.W = kw; L.H = kh; }
         // pictures are prepared on the main thread (Init), never in the render hook
         { static int dummy[16];
           fnPngRead = [](const char*) -> void* { return dummy; };
@@ -1526,6 +1536,9 @@ int main()
             g_lsLastMs.store(-100000); g_lsPrepMs.store(-100000); g_lsReady = false; g_gameTid.store(0); g_lsSeq = 0; FreeSplashSet();
             // a menu is open: one picture per frame until the set is complete
             NoteGameThread(); CHECK(g_gameTid.load() == (int)gettid());
+            g_lsLogoTried = false; g_lsLogo = NULL;
+            LsMenuIdle(); CHECK(g_lsLogoTried && g_lsLogo != NULL && reads == 1 && g_lsSetN.load() == 0);   // 1.3.4: the PC logo first (its own frame)
+            reads = 0;
             LsMenuIdle(); CHECK(g_lsSetN.load() == 1 && reads == 1 && g_lsReady);
             LsMenuIdle(); LsMenuIdle(); CHECK(g_lsSetN.load() == 3 && reads == 3);
             LsMenuIdle(); CHECK(reads == 3);                                                                   // complete: nothing more
