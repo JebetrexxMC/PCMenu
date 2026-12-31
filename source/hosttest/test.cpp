@@ -199,6 +199,27 @@ static void fStockRender(void*)                                                 
 static void fFlowRender(void*, int) {}
 static bool fEscape(void*) { return fakeEscape; }
 
+/* ---- 1.3.2: Stats / Brief (fake CStats / CMessages, 64-bit layouts from the 2.10 arm64 game) ---- */
+alignas(8) static uint8_t statsScr[256], briefScr[256];
+static void* vtStatsScr[16], *vtBriefScr[16]; static void* statsItems[8];
+static unsigned short fG1[600], fG2[600]; static uint16_t fBar = 0;
+static void A2G(const char* a, unsigned short* o) { int i = 0; for(; a[i]; ++i) o[i] = (unsigned char)a[i]; o[i] = 0; }
+static int fStatLine(int line, unsigned char cat)
+{
+    int n = 4 + cat * 30;                                         // category 1: 34 lines (scrolls)
+    if(line == 99999) return n;
+    char b[64]; snprintf(b, sizeof b, "Stat %d of %d", line, cat); A2G(b, fG1);
+    if(line == 2) { fBar = 22; fG2[0] = 0; } else { snprintf(b, sizeof b, "%d", line * 100); A2G(b, fG2); }
+    return 0;
+}
+static float fStatValue(unsigned short id) { return id == 22 ? 500.0f : 0.0f; }
+static int fCrimNum() { return 42; }
+static unsigned short crimStr[16]; static unsigned short* fCrimStr() { A2G("Bully", crimStr); return crimStr; }
+static void fStatsCat(void* scr, int cat) { *(int*)((uint8_t*)scr + STATS_CAT) = cat; }
+alignas(8) static uint8_t fBriefs[20 * 48]; static unsigned short briefTxt[20][80];
+static void fInsNum(unsigned short* t, int n1, int, int, int, int, int, unsigned short* o)
+{ int i = 0; for(; t[i] && i < 500; ++i) o[i] = t[i]; o[i] = 0; if(n1 >= 0) { char b[16]; snprintf(b, sizeof b, " #%d", n1); for(int k = 0; b[k]; ++k) o[i++] = (unsigned char)b[k]; o[i] = 0; } }
+
 static bool prevT = false;
 static void Frame(bool down, float x, float y)
 {
@@ -1537,6 +1558,48 @@ int main()
         g_view = VIEW_MAP; CHECK(!Blind(HM_UP));                                                      // the stock map reads the pad itself
         g_inStockUpdate = false; g_view = VIEW_MAIN; CHECK(!Blind(HM_UP));
         g_kind = keepKind; g_view = keepView; g_liveMs = keepLive; g_inStockUpdate = keepIn;
+    }
+
+    printf("S99 1.3.2: PC style Stats and Brief pages\n");
+    {
+        fnStatLine = fStatLine; fnStatValue = fStatValue; fnCrimNum = fCrimNum; fnCrimStr = fCrimStr; fnInsNum = fInsNum; fnInsStr = NULL;
+        g_pGxt1 = fG1; g_pGxt2 = fG2; g_pStatBar = &fBar; g_pBriefs = fBriefs; g_briefStride = 48; g_briefCount = 20; g_statCatOff = STATS_CAT;
+        for(int i = 0; i < 16; ++i) { vtStatsScr[i] = vtPage[i]; vtBriefScr[i] = vtPage[i]; }
+        const char* cats[] = { "FES_PLA", "FES_MON", "FES_WEA", "FES_CRI", "FES_GAN", "FES_ACH", "FES_MIS", "FES_MSC" };
+        for(int i = 0; i < 8; ++i) statsItems[i] = MkAction(cats[i], fStatsCat, i);
+        SetupPage(statsScr, statsItems, 8); *(void**)statsScr = vtStatsScr; *(int*)(statsScr + STATS_CAT) = 0;
+        SetupPage(briefScr, NULL, 0); *(void**)briefScr = vtBriefScr;
+        int keepCount = g_selVtCount;
+        g_selVts[g_selVtCount] = (uintptr_t)vtStatsScr; g_selStyle[g_selVtCount] = PS_STATS; g_selTitle[g_selVtCount] = "Stats"; ++g_selVtCount;
+        g_selVts[g_selVtCount] = (uintptr_t)vtBriefScr; g_selStyle[g_selVtCount] = PS_BRIEF; g_selTitle[g_selVtCount] = "Brief"; ++g_selVtCount;
+        depth = 0; pending = NULL; Sync(); PushNow(rootScr); PushNow(statsScr); Idle(3);
+        CHECK(g_kind == SK_PAGE && g_style == PS_STATS && g_pageRows.size() == 8);
+        CHECK(g_statLines.size() == 4 && g_statLines[2].bar > 0.49f && g_statLines[2].bar < 0.51f && g_statLines[1].value == "100");
+        CHECK(g_statLines[0].name == "STAT 0 OF 0" && g_crimLine.find("42") != std::string::npos && g_crimLine.find("BULLY") != std::string::npos);
+        CHECK(g_infoMax == 0.0f);
+        Shot("stats_player");
+        Tap(L.sLabelX + 10, PageRowCY(1));                                              // MONEY
+        CHECK(*(int*)(statsScr + STATS_CAT) == 1);
+        Idle(2); CHECK(g_statCat == 1 && g_statLines.size() == 34 && g_infoMax > 0 && g_infoScroll == 0);
+        float px = InfoPanelL() + 0.2f * L.W;                                           // drag the stat list
+        Frame(true, px, 0.7f * L.H); Frame(true, px, 0.6f * L.H); Frame(true, px, 0.4f * L.H); Frame(false, px, 0.4f * L.H); Idle(2);
+        CHECK(g_infoScroll > 0.25f * L.H && *(int*)(statsScr + STATS_CAT) == 1);       // scrolled, no category tapped
+        Shot("stats_money");
+        int bc = backCalls; Tap(OverX(), OverY()); Idle(TRANS_FRAMES + 4); CHECK(backCalls == bc + 1);
+        // Brief: 3 messages, newest = entry 0
+        memset(fBriefs, 0, sizeof fBriefs);
+        const char* msgs[] = { "Go to the ~y~gym~s~ and work out.", "Meet Sweet at the house", "This is a much longer brief message that has to wrap over more than one line on the screen, like the PC one does" };
+        for(int i = 0; i < 3; ++i) { A2G(msgs[i], briefTxt[i]); *(unsigned short**)(fBriefs + i * 48 + 8) = briefTxt[i]; int* n = (int*)(fBriefs + i * 48 + 16); for(int k = 0; k < 6; ++k) n[k] = -1; }
+        ((int*)(fBriefs + 1 * 48 + 16))[0] = 7;
+        depth = 0; pending = NULL; Sync(); PushNow(rootScr); PushNow(briefScr); Idle(3);
+        CHECK(g_kind == SK_PAGE && g_style == PS_BRIEF && g_pageRows.empty());
+        CHECK(g_briefMsgs.size() == 3 && g_briefMsgs[0][0].find("THIS IS A MUCH") == 0 && g_briefMsgs[0].size() >= 2);
+        CHECK(g_briefMsgs[1][0] == "MEET SWEET AT THE HOUSE #7" && g_briefMsgs[2][0].find("GYM") != std::string::npos && g_briefMsgs[2][0].find('~') == std::string::npos);
+        Shot("brief");
+        bc = backCalls; Tap(OverX(), OverY()); Idle(TRANS_FRAMES + 4); CHECK(backCalls == bc + 1);
+        playing = false; depth = 0; Sync(); PushNow(rootScr); PushNow(briefScr); Idle(3); CHECK(g_kind == SK_NONE);   // no game: stock (never reads the briefs)
+        playing = true; depth = 0; pending = NULL; Sync(); Idle(2);
+        g_selVtCount = keepCount;
     }
 
     printf("\n%d checks, %d failed\n", checks, fails);

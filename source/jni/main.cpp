@@ -77,6 +77,7 @@ NEEDGAME(com.rockstargames.gtasa)
     #define ITEM_ONSELECT 0x08   // ActionSelection::OnSelect
     #define ITEM_ACTDATA  0x0C   // ActionSelection::data
     #define ITEM_SETID    0x08   // SettingSelection::forSetting
+    #define STATS_CAT     0x38   // StatsScreen: int current category (StatsScreen::StatsCat: ldr r2, [r0, #0x38])
     #define SET_STRIDE 0x20      // sizeof(MobileSettings::Setting)
     #define SET_NAMES  0x04
     #define SET_VALUE  0x08
@@ -120,6 +121,7 @@ NEEDGAME(com.rockstargames.gtasa)
     #define ITEM_ONSELECT 0x10
     #define ITEM_ACTDATA  0x18
     #define ITEM_SETID    0x10
+    #define STATS_CAT     0x4C   // StatsScreen: int current category (StatsScreen::StatsCat: ldr w9, [x0, #0x4c])
     #define SET_STRIDE 0x28
     #define SET_NAMES  0x08
     #define SET_VALUE  0x10
@@ -634,7 +636,7 @@ static void SndPlay(Snd& s)
 enum eView { VIEW_MAIN = 0, VIEW_MODS, VIEW_MAP };
 enum eKind { K_STOCK = 0, K_MAP, K_MODS, K_MP };   // K_MP (1.2.4): MULTIPLAYER, handled by the MP mod (libMP) through its "MPMultiplayer" interface
 enum eScr  { SK_NONE = 0, SK_ROOT, SK_OPTIONS, SK_PAGE, SK_START };   // which kind of stock screen the PC menu currently replaces (SK_START = Start Game: New / Load / Delete tiles)
-enum ePageStyle { PS_SETTINGS = 0, PS_SLOTS, PS_DIALOG, PS_TILES_CENTER, PS_TILES_LEFT };   // how the current page is laid out
+enum ePageStyle { PS_SETTINGS = 0, PS_SLOTS, PS_DIALOG, PS_TILES_CENTER, PS_TILES_LEFT, PS_STATS, PS_BRIEF };   // PS_STATS / PS_BRIEF: 1.3.2   // how the current page is laid out
 enum eModRow { MR_FILE = 0, MR_TAB, MR_SETTINGS };
 enum eNav  { NAV_NONE = 0, NAV_WAIT_OPTIONS, NAV_WAIT_PAGE };
 
@@ -659,6 +661,8 @@ static int   g_view = VIEW_MAIN;
 static int   g_kind = SK_NONE;
 static int   g_sel = 0;                 // selected row; -2 = the BACK button
 static float g_scroll = 0;
+static float g_infoScroll = 0, g_infoMax = 0; static bool g_infoInit = false;   // 1.3.2: Stats list / Brief text scroll (separate from the row list)
+static float InfoPanelL();                                                          // pcextra.h
 static std::vector<Entry>  g_entries;
 static std::vector<ModRow> g_modRows;
 static std::vector<PRow>   g_pageRows;
@@ -1142,13 +1146,13 @@ static std::string ToggleText(const SView& v)
 
 /* ---- save slots (Load / Save / Delete screens) ---- */
 static bool IsSlotSelVt(uintptr_t vt) { for(int i = 0; i < g_slotSelCount; ++i) if(g_slotSelVts[i] == vt) return true; return false; }
-static std::string SafeGxt(const unsigned short* w)           // GXT text (16 bit chars) without ever faulting on a bad pointer
+static std::string SafeGxt(const unsigned short* w, int maxc = 120)           // GXT text (16 bit chars) without ever faulting on a bad pointer
 {
     std::string s; bool tok = false;
     unsigned short c0 = 0;
     if(!w || !SafeCopy(w, &c0, sizeof(c0))) return s;
     bool bytes = (c0 > 0x7f && (c0 & 0xff) >= 32 && (c0 & 0xff) < 127 && ((c0 >> 8) & 0xff) >= 32 && ((c0 >> 8) & 0xff) < 127);   // a plain char* in disguise
-    for(int i = 0; i < 120; ++i)
+    for(int i = 0; i < maxc; ++i)
     {
         unsigned c = 0;
         if(bytes) { unsigned char b = 0; if(!SafeCopy((const char*)w + i, &b, 1)) break; c = b; }
@@ -1302,6 +1306,7 @@ static bool AdjustableHUDUp()
 /* Decides which stock screen (if any) the PC menu replaces this frame. */
 static void RetranslateModRows();   // 1.3.0 (below)
 static bool MpNeonMenuUp();   // 1.2.9 (below, next to the MP API)
+static bool InfoPageReady(int style);   // pcextra.h (1.3.2)
 static int EvalTakeover(void* mm, void** outTop)
 {
     g_editorUp = false;
@@ -1366,7 +1371,9 @@ static int EvalTakeover(void* mm, void** outTop)
     if(pv >= 0)
     {
         g_style = g_selStyle[pv]; g_slotTitle = g_selTitle[pv] ? g_selTitle[pv] : "";
-        if(g_style != PS_SETTINGS)                                                   // slot lists and Yes/No dialogs need their rows: without them the stock screen stays usable
+        if(g_style == PS_BRIEF || g_style == PS_STATS) { if(!InfoPageReady(g_style)) return SK_NONE; }   // 1.3.2: game data missing -> stock screen
+        if(g_style == PS_BRIEF) g_pageRows.clear();
+        else if(g_style != PS_SETTINGS)                                              // slot lists and Yes/No dialogs need their rows: without them the stock screen stays usable
         {
             RefreshPageRows(top);
             if(g_style == PS_DIALOG) PrepareDialog(top);
@@ -1893,6 +1900,7 @@ static void HandlePageTouch(const Touch& t)
     {
         g_pressX = x; g_pressY = y; g_lastY = y; g_dragging = false; g_sliderRow = -1;
         if(inBack) { g_pressRow = -2; g_sel = -2; }
+        else if(g_style == PS_BRIEF || (g_style == PS_STATS && (IsRTL() ? x <= L.W - InfoPanelL() : x >= InfoPanelL()))) g_pressRow = -3;   // 1.3.2: the Brief text / Stats list: drag to scroll
         else
         {
             g_pressRow = RowAtPage(y);
@@ -1907,6 +1915,7 @@ static void HandlePageTouch(const Touch& t)
     else if(down && g_prevDown)                   // finger is moving
     {
         if(g_sliderRow >= 0) SliderSetFromX(g_sliderRow, x);
+        else if(g_pressRow == -3) { g_infoScroll -= (y - g_lastY); g_infoScroll = std::min(std::max(g_infoScroll, 0.0f), g_infoMax); }
         else if(g_pressRow != -2)
         {
             if(!g_dragging && (fabsf(y - g_pressY) > 0.02f * L.H || fabsf(x - g_pressX) > TAP_SLOP * L.H)) g_dragging = true;   // moved = not a tap
@@ -2367,9 +2376,12 @@ static void PaintPC(int kind, void* top)
     else if(kind == SK_OPTIONS || kind == SK_START) DrawOptionsPage();
     else
     {
-        RefreshPageRows(top);
+        if(g_style != PS_BRIEF) RefreshPageRows(top);
         if(g_style == PS_SLOTS && (g_slotDirty || ++g_slotTick % 30 == 0)) RefreshSlotLabels(top);
-        if(g_style == PS_DIALOG) DrawDialogPage(); else DrawSettingsPage();
+        if(g_style == PS_DIALOG) DrawDialogPage();
+        else if(g_style == PS_STATS) DrawStatsPage(top);
+        else if(g_style == PS_BRIEF) DrawBriefPage();
+        else DrawSettingsPage();
     }
     fnRenderState(RS_ZTEST, (void*)1);
     fnRenderState(RS_ZWRITE, (void*)1);
@@ -2393,10 +2405,10 @@ DECL_HOOKv(MobileMenu_Render, void* self)
     void* top = NULL;
     int kind = EvalTakeover(self, &top);
     g_kind = kind; if(kind != SK_NONE) g_liveMs = NowMs();
-    if(kind != SK_NONE) { static bool seen[8] = { false }; if(!seen[kind]) { seen[kind] = true; LOGI("PC menu active: %s", kind == SK_ROOT ? (g_isPause ? "pause menu" : "title menu") : kind == SK_OPTIONS ? "options" : kind == SK_START ? "start game" : g_style == PS_SLOTS ? "save slots" : g_style == PS_DIALOG ? "dialog" : "settings page"); } }
+    if(kind != SK_NONE) { static bool seen[8] = { false }; if(!seen[kind]) { seen[kind] = true; LOGI("PC menu active: %s", kind == SK_ROOT ? (g_isPause ? "pause menu" : "title menu") : kind == SK_OPTIONS ? "options" : kind == SK_START ? "start game" : g_style == PS_SLOTS ? "save slots" : g_style == PS_DIALOG ? "dialog" : g_style == PS_STATS ? "stats" : g_style == PS_BRIEF ? "brief" : "settings page"); } }
     if(kind != SK_NONE && (top != g_activeTop || g_evalVt != g_activeVt))
     {
-        g_activeTop = top; g_activeVt = g_evalVt; g_sel = 0; g_scroll = 0; g_prevDown = false; g_dragging = false; g_sliderRow = -1;
+        g_activeTop = top; g_activeVt = g_evalVt; g_sel = 0; g_scroll = 0; g_infoScroll = 0; g_infoInit = false; g_prevDown = false; g_dragging = false; g_sliderRow = -1;
         if(kind == SK_ROOT)
         {
             g_view = VIEW_MAIN;
@@ -2655,6 +2667,7 @@ extern "C" void OnModLoad()
             { "_ZTV10LoadScreen", PS_SLOTS, "Load Game" }, { "_ZTV10SaveScreen", PS_SLOTS, "Save Game" },
             { "_ZTV12DeleteScreen", PS_SLOTS, "Delete Game" }, { "_ZTV16SaveSelectScreen", PS_SLOTS, "Load Game" },
             { "_ZTV11YesNoScreen", PS_DIALOG, "" }, { "_ZTV8OkScreen", PS_DIALOG, "" },
+            { "_ZTV11StatsScreen", PS_STATS, "Stats" }, { "_ZTV11BriefScreen", PS_BRIEF, "Brief" },   // 1.3.2
         };
         g_selVtCount = 0;
         for(size_t i = 0; i < sizeof(pageVts) / sizeof(pageVts[0]); ++i)

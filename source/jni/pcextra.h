@@ -361,6 +361,22 @@ static void ControllerNav()
         if(back) { SndPlay(g_sndBack); OpenView(VIEW_MAIN); }
         return;
     }
+    // 1.3.2: Brief = scroll the text; Stats = rows are the categories, left / right scroll the stat list
+    if(g_kind == SK_PAGE && (g_style == PS_BRIEF || g_style == PS_STATS))
+    {
+        float pageStep = 0.30f * L.H;
+        if(g_style == PS_BRIEF)
+        {
+            if(up)   g_infoScroll = std::max(0.0f, g_infoScroll - 0.043f * L.H * 2);
+            if(down) g_infoScroll = std::min(g_infoMax, g_infoScroll + 0.043f * L.H * 2);
+            if(accept || back) g_backRequested = true;
+            return;
+        }
+        if(left)  g_infoScroll = std::max(0.0f, g_infoScroll - pageStep);
+        if(right) g_infoScroll = std::min(g_infoMax, g_infoScroll + pageStep);
+        left = right = false;
+        if(!(up || down || accept || back)) return;
+    }
     // pages / tiles: rows 0..n-1, then BACK (-2) except in dialogs
     int n = PageCount();
     bool hasBack = (g_style != PS_DIALOG);
@@ -377,6 +393,218 @@ static void ControllerNav()
     if(left || right) PageAdjust(right ? 1 : -1);
     if(accept) { if(g_sel == -2) DoBack(true); else ActivatePageRow(g_sel); }
     if(back) g_backRequested = true;                       // handled right after (same path as the Android back key)
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/*  1.3.2: PC style STATS and BRIEF pages                                                        */
+/* ------------------------------------------------------------------------------------------ */
+/* Reverse engineered from StatsScreen::Render / BriefScreen::Render (2.10 arm64, cross-checked in the armv7 build):
+   - Stats: StatsScreen is a SelectScreen whose rows are the categories (ActionSelection -> StatsScreen::StatsCat(screen, cat),
+     which stores the category at +0x4C / +0x38). The lines come from CStats::ConstructStatLine(line, cat) (99999 = number of
+     lines), the name in gGxtString, the value in gGxtString2, or a bar chart when CStats::m_ThisStatIsABarChart holds a stat id
+     (CStats::GetStatValue(id) / 1000). The criminal rating line is CStats::FindCriminalRatingNumber / FindCriminalRatingString.
+   - Brief: CMessages::PreviousBriefs, 20 entries (newest first) of { char key[8]; GxtChar* text; int num[6]; GxtChar* str; }
+     = 48 bytes (64 bit) / 40 bytes (32 bit), text finished by CMessages::InsertNumberInString + InsertStringInString.
+   Every function is looked up by name; a missing one keeps the stock screen. */
+typedef int  (*StatLineFn)(int, unsigned char);
+typedef float(*StatValueFn)(unsigned short);
+typedef void (*InsNumFn)(unsigned short*, int, int, int, int, int, int, unsigned short*);
+typedef void (*InsStrFn)(unsigned short*, unsigned short*);
+static StatLineFn  fnStatLine = NULL;
+static StatValueFn fnStatValue = NULL;
+static int (*fnCrimNum)() = NULL;
+static unsigned short* (*fnCrimStr)() = NULL;
+static InsNumFn fnInsNum = NULL;
+static InsStrFn fnInsStr = NULL;
+static unsigned short *g_pGxt1 = NULL, *g_pGxt2 = NULL;
+static uint16_t* g_pStatBar = NULL;
+static uint8_t*  g_pBriefs = NULL; static size_t g_briefStride = 0; static int g_briefCount = 0;
+static int g_statCatOff = STATS_CAT;
+
+static void ResolveInfoPages()
+{
+    SET_TO(fnStatLine,  aml->GetSym(g_hGame, "_ZN6CStats17ConstructStatLineEih"));
+    SET_TO(fnStatValue, aml->GetSym(g_hGame, "_ZN6CStats12GetStatValueEt"));
+    SET_TO(fnCrimNum,   aml->GetSym(g_hGame, "_ZN6CStats24FindCriminalRatingNumberEv"));
+    SET_TO(fnCrimStr,   aml->GetSym(g_hGame, "_ZN6CStats24FindCriminalRatingStringEv"));
+    SET_TO(fnInsNum,    aml->GetSym(g_hGame, "_ZN9CMessages20InsertNumberInStringEPtiiiiiiS0_"));
+    SET_TO(fnInsStr,    aml->GetSym(g_hGame, "_ZN9CMessages20InsertStringInStringEPtS0_"));
+    g_pGxt1    = (unsigned short*)aml->GetSym(g_hGame, "gGxtString");
+    g_pGxt2    = (unsigned short*)aml->GetSym(g_hGame, "gGxtString2");
+    g_pStatBar = (uint16_t*)aml->GetSym(g_hGame, "_ZN6CStats21m_ThisStatIsABarChartE");
+    g_pBriefs  = (uint8_t*)aml->GetSym(g_hGame, "_ZN9CMessages14PreviousBriefsE");
+    g_briefStride = 8 + PTR_SZ + 6 * 4 + PTR_SZ; g_briefCount = 20;            // 48 / 40 bytes, 20 entries (PC: MAX_PREVIOUS_BRIEFS)
+    // the category offset, checked against the first instruction of StatsScreen::StatsCat (arm64 LDR W imm12 / Thumb LDR imm5)
+    uintptr_t sc = aml->GetSym(g_hGame, "_ZN11StatsScreen8StatsCatEP12SelectScreeni");
+    if(sc)
+    {
+#if defined(__aarch64__)
+        uint32_t ins = 0;
+        if(SafeCopy((void*)sc, &ins, 4) && (ins & 0xFFC003E0u) == 0xB9400000u) g_statCatOff = (int)(((ins >> 10) & 0xFFF) * 4);
+#else
+        uint16_t ins = 0;
+        if(SafeCopy((void*)(sc & ~(uintptr_t)1), &ins, 2) && (ins & 0xF838) == 0x6800) g_statCatOff = (int)(((ins >> 6) & 0x1F) * 4);
+#endif
+    }
+    LOGI("Stats / Brief pages: stat lines %p, briefs %p, category at +0x%X%s", (void*)fnStatLine, (void*)g_pBriefs, g_statCatOff, g_statCatOff != STATS_CAT ? " (differs from the known build)" : "");
+}
+static bool InfoPageReady(int style)
+{
+    if(!InGame()) return false;
+    if(style == PS_STATS) return fnStatLine && g_pGxt1 && g_pGxt2;
+    return g_pBriefs && fnInsNum && g_pGxt1;
+}
+static float InfoPanelL() { return 0.36f * L.W; }
+
+struct StatLine { std::string name, value; float bar; };
+static std::vector<StatLine> g_statLines; static std::string g_crimLine;
+static int g_statCat = -1, g_statTick = 0; static void* g_statTop = NULL;
+static void BuildStatLines(void* top)
+{
+    int cat = -1;
+    if(!SafeCopy((char*)top + g_statCatOff, &cat, sizeof(cat)) || cat < 0 || cat > 15) { g_statLines.clear(); g_crimLine.clear(); return; }
+    if(cat != g_statCat || top != g_statTop) { g_statCat = cat; g_statTop = top; g_infoScroll = 0; g_statTick = 0; }
+    else if(g_statTick++ % 20) return;                                       // the values hardly change: rebuilt 3 times a second
+    g_statLines.clear();
+    int n = fnStatLine(99999, (unsigned char)cat); if(n < 0) n = 0; if(n > 300) n = 300;
+    for(int i = 0; i < n; ++i)
+    {
+        g_pGxt1[0] = 0; g_pGxt2[0] = 0; if(g_pStatBar) *g_pStatBar = 0;
+        fnStatLine(i, (unsigned char)cat);
+        StatLine l; l.name = Upper(LocalizeText(SafeGxt(g_pGxt1, 200))); l.bar = -1.0f;
+        if(l.name.empty()) continue;
+        uint16_t bar = g_pStatBar ? *g_pStatBar : 0;
+        if(bar && fnStatValue) { float v = fnStatValue(bar) / 1000.0f; l.bar = v < 0 ? 0 : (v > 1 ? 1 : v); }
+        else l.value = Upper(LocalizeText(SafeGxt(g_pGxt2, 200)));
+        g_statLines.push_back(l);
+    }
+    g_crimLine.clear();
+    if(fnCrimNum && fnCrimStr)
+    {
+        char nb[32]; snprintf(nb, sizeof(nb), "%d", fnCrimNum());
+        std::string r = Upper(LocalizeText(SafeGxt(fnCrimStr(), 120)));
+        g_crimLine = Upper(Tr("CRIMINAL RATING")) + ": " + nb + (r.empty() ? "" : "  " + r);
+    }
+}
+
+static void DrawStatsPage(void* top)
+{
+    const Theme& th = TH_BLUE;
+    DrawBackdrop(TitleOf("STATS").c_str(), th, g_texBg[4] ? g_texBg[4] : g_texBack, BD_SMALL);
+    BuildStatLines(top);
+    const bool rtl = IsRTL();
+    float sc = L.pItemScale, cap = g_bank.capH * sc;
+    // categories (left column)
+    float top0 = PageWinTop(), bottom = PageWinBottom();
+    for(size_t i = 0; i < g_pageRows.size(); ++i)
+    {
+        float cy = PageRowCY((int)i);
+        if(cy < top0 || cy > bottom) continue;
+        bool sel = ((int)i == g_sel), cur = (g_pageRows[i].kind == 0 && g_pageRows[i].data == g_statCat);
+        std::string lt = Fit(g_bank, g_pageRows[i].label, sc, L.track, InfoPanelL() - L.sLabelX - 0.03f * L.W);
+        float lw = g_bank.Width(lt, sc, L.track), lx = rtl ? L.W - L.sLabelX - lw : L.sLabelX;
+        DrawText(g_bank, lt, lx, cy + cap * 0.5f, sc, L.track, (sel || cur) ? th.sel : th.dim);
+        if(sel) DrawCursor(lx, lw, cy);
+    }
+    // stat lines (right panel): name left, value right, PC style
+    float ls = sc * 0.86f, lcap = g_bank.capH * ls, step = 0.047f * L.H * g_cfgScale;
+    float pl = InfoPanelL(), pr = 0.94f * L.W, ptop = L.pListTop, pbot = 0.80f * L.H;
+    float nameMax = (pr - pl) * 0.62f, valMax = (pr - pl) * 0.34f;
+    FillRect(rtl ? L.W - pr - 0.015f * L.W : pl - 0.015f * L.W, ptop - 0.015f * L.H, rtl ? L.W - pl + 0.015f * L.W : pr + 0.015f * L.W, pbot + 0.015f * L.H, Col{ 0, 0, 0, 120 });
+    g_infoMax = std::max(0.0f, step * (float)g_statLines.size() - (pbot - ptop));
+    g_infoScroll = std::min(std::max(g_infoScroll, 0.0f), g_infoMax);
+    if(g_statLines.empty())
+        DrawText(g_bank, Tr("NOTHING TO SHOW HERE"), rtl ? L.W - pr : pl, ptop + step * 0.5f + lcap * 0.5f, ls, L.track, th.dim);
+    for(size_t i = 0; i < g_statLines.size(); ++i)
+    {
+        float cy = ptop + step * ((float)i + 0.5f) - g_infoScroll;
+        if(cy - step * 0.5f < ptop - 1 || cy + step * 0.5f > pbot + 1) continue;
+        const StatLine& l = g_statLines[i];
+        std::string nt = Fit(g_bank, l.name, ls, L.track, nameMax);
+        float nw = g_bank.Width(nt, ls, L.track);
+        DrawText(g_bank, nt, rtl ? L.W - pl - nw : pl, cy + lcap * 0.5f, ls, L.track, th.dim);
+        if(l.bar >= 0)
+        {
+            float bw = std::min(L.pBarW, valMax), bh = 0.018f * L.H, bx = rtl ? L.W - pr : pr - bw;
+            FillRect(bx, cy - bh * 0.5f, bx + bw, cy + bh * 0.5f, Col{ 44, 50, 58, 255 });
+            float fw = bw * l.bar;
+            if(rtl) FillRect(bx + bw - fw, cy - bh * 0.5f, bx + bw, cy + bh * 0.5f, th.sel);
+            else    FillRect(bx, cy - bh * 0.5f, bx + fw, cy + bh * 0.5f, th.sel);
+        }
+        else if(!l.value.empty())
+        {
+            std::string vt = Fit(g_bank, l.value, ls, L.track, valMax);
+            float vw = g_bank.Width(vt, ls, L.track);
+            DrawText(g_bank, vt, rtl ? L.W - pr : pr - vw, cy + lcap * 0.5f, ls, L.track, th.sel);
+        }
+    }
+    { float keep = g_scroll; g_scroll = g_infoScroll; DrawScrollBar(ptop, pbot, g_infoMax, th.sel, Col{ 30, 34, 40, 255 }); g_scroll = keep; }
+    if(!g_crimLine.empty())
+    {
+        std::string ct = Fit(g_bank, g_crimLine, ls, L.track, pr - pl);
+        float cw = g_bank.Width(ct, ls, L.track);
+        DrawText(g_bank, ct, rtl ? L.W - pl - cw : pl, 0.85f * L.H + lcap * 0.5f, ls, L.track, th.title);
+    }
+    DrawBackButton(th);
+    DrawToast(th);
+}
+
+/* Brief: the last 20 mission / help messages, oldest at the top, newest at the bottom (opens at the newest) */
+static std::vector<std::vector<std::string> > g_briefMsgs; static int g_briefTick = 0; static float g_briefW = 0;
+static void BuildBriefs(float scale, float maxW)
+{
+    if(g_infoInit && g_briefTick++ % 30 && fabsf(maxW - g_briefW) < 1.0f) return;
+    g_briefW = maxW;
+    g_briefMsgs.clear();
+    static unsigned short buf[1200];
+    for(int i = g_briefCount - 1; i >= 0; --i)                               // oldest first
+    {
+        uint8_t* e = g_pBriefs + (size_t)i * g_briefStride;
+        unsigned short* text = NULL; int num[6] = { -1, -1, -1, -1, -1, -1 }; unsigned short* str = NULL;
+        if(!SafeCopy(e + 8, &text, sizeof(text)) || !text) continue;
+        SafeCopy(e + 8 + PTR_SZ, num, sizeof(num));
+        SafeCopy(e + 8 + PTR_SZ + 24, &str, sizeof(str));
+        unsigned short probe = 0; if(!SafeCopy(text, &probe, sizeof(probe))) continue;
+        buf[0] = 0;
+        fnInsNum(text, num[0], num[1], num[2], num[3], num[4], num[5], buf);
+        if(str && fnInsStr) fnInsStr(buf, str);
+        buf[sizeof(buf) / sizeof(buf[0]) - 1] = 0;
+        std::string t = Upper(LocalizeText(SafeGxt(buf, 1000)));
+        if(t.empty()) continue;
+        g_briefMsgs.push_back(WrapText(t, scale, maxW));
+    }
+}
+static void DrawBriefPage()
+{
+    const Theme& th = TH_BLUE;
+    DrawBackdrop(TitleOf("BRIEF").c_str(), th, g_texBg[2] ? g_texBg[2] : g_texBack, BD_SMALL);
+    const bool rtl = IsRTL();
+    float sc = L.pItemScale * 0.86f, cap = g_bank.capH * sc, lh = 0.043f * L.H * g_cfgScale, gap = 0.030f * L.H;
+    float pl = 0.075f * L.W, pr = 0.92f * L.W, ptop = L.pListTop, pbot = 0.84f * L.H;
+    BuildBriefs(sc, pr - pl);
+    float total = 0; for(size_t i = 0; i < g_briefMsgs.size(); ++i) total += lh * (float)g_briefMsgs[i].size() + gap;
+    g_infoMax = std::max(0.0f, total - (pbot - ptop));
+    if(!g_infoInit) { g_infoInit = true; g_infoScroll = g_infoMax; }         // open at the newest message (bottom), like the PC Brief
+    g_infoScroll = std::min(std::max(g_infoScroll, 0.0f), g_infoMax);
+    if(g_briefMsgs.empty())
+        DrawText(g_bank, Tr("NOTHING TO SHOW HERE"), pl, ptop + lh * 0.5f + cap * 0.5f, sc, L.track, th.dim);
+    float y = ptop - g_infoScroll;
+    for(size_t i = 0; i < g_briefMsgs.size(); ++i)
+    {
+        bool newest = (i + 1 == g_briefMsgs.size());
+        for(size_t k = 0; k < g_briefMsgs[i].size(); ++k)
+        {
+            float cy = y + lh * 0.5f; y += lh;
+            if(cy - lh * 0.5f < ptop - 1 || cy + lh * 0.5f > pbot + 1) continue;
+            const std::string& ln = g_briefMsgs[i][k];
+            float w = g_bank.Width(ln, sc, L.track);
+            DrawText(g_bank, ln, rtl ? L.W - pl - w : pl, cy + cap * 0.5f, sc, L.track, newest ? th.sel : th.dim);
+        }
+        y += gap;
+    }
+    { float keep = g_scroll; g_scroll = g_infoScroll; DrawScrollBar(ptop, pbot, g_infoMax, th.sel, Col{ 30, 34, 40, 255 }); g_scroll = keep; }
+    DrawBackButton(th);
+    DrawToast(th);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -754,6 +982,7 @@ static void InstallExtras()
     SET_TO(fnCurCamera,        aml->GetSym(g_hGame, "_Z25RwCameraGetCurrentCamerav"));
     SET_TO(fnTexDestroy,       aml->GetSym(g_hGame, "_Z16RwTextureDestroyP9RwTexture"));
     g_pScene = (void**)aml->GetSym(g_hGame, "Scene");
+    ResolveInfoPages();                                                    // 1.3.2: Stats / Brief pages
     {
         uintptr_t s = FindPltSlot("_ZN10MobileMenu6RenderEv");
         LOGI("PLT finder: MobileMenu::Render slot %p (known %p) %s", (void*)s, (void*)(g_libBase + GOT_RENDER), s == g_libBase + GOT_RENDER ? "OK" : "differs");
