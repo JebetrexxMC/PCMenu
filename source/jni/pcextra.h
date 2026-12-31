@@ -23,6 +23,7 @@ static float g_cfgTrBlurAmt    = 4.0f;    // MenuBlur=0..10 (1.3.6): blur streng
 static int   g_cfgTrDiv        = 4;       // CaptureDivider=1..8 (1.3.6): the game frame is kept at 1/N size (cheap, and blurred by itself)
 static bool  g_cfgTrFlip       = false;   // TransparentFlipY=1 if the frame appears upside down on a device
 static bool  g_cfgFileGuard    = true;    // FileGuard=1 (1.3.3): a data file gta.dat lists but that is missing is read as empty instead of crashing
+static bool  g_cfgMapFit       = true;    // MapFitFrame=1 (1.4.1): the stock map scrolls up to the PC frame
 static bool  g_cfgLoadScreen   = true;    // LoadingScreen=1: PC style loading screen
 static int   g_cfgSplashFirst  = 0;       // SplashFirst / SplashLast: mobilesc<N>.png range
 static int   g_cfgSplashLast   = 27;
@@ -48,6 +49,7 @@ static void ExtraConfig(const std::string& k, const std::string& v)
     else if(k == "CaptureDivider")     g_cfgTrDiv = std::min(8, std::max(1, i));
     else if(k == "MapTransparency" || k == "SetMapTransparency") g_cfgMapDim = std::min(255, std::max(0, i));
     else if(k == "NoMenuBorderOnMap")  g_cfgMapNoBorder = i != 0;
+    else if(k == "MapFitFrame")        g_cfgMapFit = i != 0;
     else if(k == "MapLegend")          g_cfgMapLegend = i != 0;
     else if(k == "FullBackground")     g_cfgFullBg = i != 0;
     else if(k == "FullBackgroundDim")  g_cfgFullBgDim = std::min(255, std::max(0, i));
@@ -201,6 +203,12 @@ static void*   g_capTex = NULL;
 static int     g_capW = 0, g_capH = 0, g_capFrame = 0;
 static bool    g_capValid = false, g_capFailed = false, g_capHook = false;
 static int64_t g_capMs = -100000;
+/* 1.4.1: a loading screen drops the copy (the world it shows is gone) and holds new copies for a while; the copy texture is
+   made again on the game thread at the next good frame (never destroyed from a loading screen) */
+static std::atomic<int64_t> g_capHoldUntil{0};
+static std::atomic<bool>    g_capReset{false};
+static int                  g_capGood = 0;          // HUD frames in a row with a real current camera, in game
+static void CapHold(int ms) { g_capValid = false; g_capReset = true; g_capGood = 0; int64_t t = NowMs() + ms; if(t > g_capHoldUntil.load()) g_capHoldUntil.store(t); }
 
 static void* CurrentFrameBuffer()
 {
@@ -222,8 +230,21 @@ static void CaptureFrame()
     if(!kTransparentBuild || !g_cfgTransparent || g_capFailed || !fnRasterPush || !fnRasterPop || !fnRasterRenderFast) return;
     int64_t now = NowMs();
     if(now - g_liveMs < 300) return;                       // a menu is (or was just) on screen: keep the last clean game frame
+    if(now < g_capHoldUntil.load() || !InGame()) { g_capGood = 0; if(!InGame()) g_capValid = false; return; }   // 1.4.1: loading / no game
+    static int64_t lastCall = 0;
+    if(now - lastCall > 1000) g_capGood = 0;               // 1.4.1: the world was not drawn for a while (paused, loading)
+    lastCall = now;
+    void* cam = fnCurCamera ? fnCurCamera() : NULL;        // 1.4.1: only inside a real camera update (no Scene.camera guess)
+    if(!cam) { g_capGood = 0; return; }
+    if(++g_capGood < 30) return;                           // 1.4.1: half a second of normal frames after a load / start first
+    if(g_capReset.exchange(false))                         // 1.4.1: a new copy texture after a loading screen
+    {
+        if(g_capTex && fnTexDestroy) fnTexDestroy(g_capTex);
+        g_capTex = NULL; g_capRaster = NULL; g_capValid = false; g_capW = g_capH = 0;
+        return;                                            // made on the next frame
+    }
     if(++g_capFrame % g_cfgTrInterval && g_capValid) return;   // (the very first frame is taken at once)
-    void* fb = CurrentFrameBuffer(); int w, h;
+    void* fb = NULL; SafeCopy((uint8_t*)cam + RWCAM_FRAMEBUFFER, &fb, sizeof(fb)); int w, h;
     if(!RasterSize(fb, w, h)) return;
     if(g_pRsGlobal)                                        // sanity: the frame buffer is the screen, not some render target
     {
@@ -263,7 +284,7 @@ DECL_HOOKv(CHud_Draw, void)
 /* Draws the paused game (blurred and darkened) as the backdrop. false = nothing drawn: the caller paints its opaque black. */
 static bool TransparentBackdrop()
 {
-    if(!kTransparentBuild || !g_cfgTransparent || !g_capValid || !g_capTex || !InGame()) return false;
+    if(!kTransparentBuild || !g_cfgTransparent || !g_capValid || !g_capTex || !InGame() || NowMs() < g_capHoldUntil.load()) return false;
     float v0 = g_cfgTrFlip ? 1.0f : 0.0f, v1 = g_cfgTrFlip ? 0.0f : 1.0f;
     FillRect(0, 0, L.W, L.H, COL_BLACK);
     DrawTex(g_capTex, 0, 0, L.W, L.H, 0, v0, 1, v1, COL_WHITE);
@@ -284,7 +305,7 @@ static bool TransparentBackdrop()
 static bool TexSize(void* tex, int& w, int& h) { return tex && RasterSize(TexRaster(tex), w, h); }
 static bool MapGameBehind(float x0, float y0, float x1, float y1)   // 1.3.6: MapTransparency < 255: the paused game around the map frame
 {
-    if(g_cfgMapDim >= 255 || !kTransparentBuild || !g_cfgTransparent || !g_capValid || !g_capTex || !InGame()) return false;
+    if(g_cfgMapDim >= 255 || !kTransparentBuild || !g_cfgTransparent || !g_capValid || !g_capTex || !InGame() || NowMs() < g_capHoldUntil.load()) return false;
     float v0 = g_cfgTrFlip ? 1.0f : 0.0f, dv = g_cfgTrFlip ? -1.0f : 1.0f;
     struct R { float a, b, c, d; } rs[4] = { { 0, 0, L.W, y0 }, { 0, y1, L.W, L.H }, { 0, y0, x0, y1 }, { x1, y0, L.W, y1 } };
     for(int i = 0; i < 4; ++i)
@@ -999,17 +1020,20 @@ static void LsBegin(const char* from)
 DECL_HOOKv(LS_Init, bool legal, bool dontReload)
 {
     NoteGameThread();
+    CapHold(3000);
     LsBegin(legal ? "CLoadingScreen::Init (legal)" : "CLoadingScreen::Init");
     LS_Init(legal, dontReload);
 }
 DECL_HOOKv(LS_DoPCScreenChange, unsigned int a, unsigned int b)
 {
     NoteGameThread();
+    CapHold(3000);
     LsBegin("CLoadingScreen::DoPCScreenChange");
     LS_DoPCScreenChange(a, b);
 }
 DECL_HOOKv(LS_DisplayPCScreen, void)
 {
+    CapHold(3000);                                                    // 1.4.1: Transparent menu: no game copy over / after a load
     // 1.3.2: no file is read here (the game may be in the middle of loading the level): a set made ahead is only marked as shown
     if(g_lsReady && g_lsSetN.load() > 0 && !LsInUse()) { g_lsReady = false; g_lsStartMs = 0; }
     LS_DisplayPCScreen();
@@ -1109,9 +1133,80 @@ static void InstallFileGuards()
     LOGI("missing data file guard: LoadLine %s, CloseFile %s, OpenFile log %s", a ? "on" : "off", b ? "on" : "off", c ? "on" : "off");
 }
 
+/* 1.4.1: the stock map inside the PC frame. Menu_MapUpdate keeps the map's edges at fixed limits of a 448 high virtual
+   screen (left/top 0, bottom 388, right 640: binary-based, 2.10 libGTASA.so), so the top and left of the map stayed under the
+   frame. The update now runs in a "frame space": real = D + s * v (D = the frame's inner top left, s fits 388 into the frame),
+   the map state (zoom, offset) and the finger (coordinates, drag) are converted in and out around the call. The map is still
+   drawn by the game with the real state, so every edge can be scrolled up to the frame and taps still hit the right place. */
+#if defined(__aarch64__)
+    #define OFF_MM_MAPZOOM 0x78
+#else
+    #define OFF_MM_MAPZOOM 0x58
+#endif
+static bool  g_inMapUpd = false;
+static float g_mfDx = 0, g_mfDy = 0, g_mfS = 1, g_mfK = 1;   // D (virtual units), s, k = 448 / screen height
+static void* g_mfMenu = NULL;
+static bool MapFitCompute()
+{
+    if(!g_pRsGlobal) return false;
+    int w = 0, h = 0;
+    if(!SafeCopy((char*)g_pRsGlobal + OFF_RS_WIDTH, &w, sizeof(w)) || !SafeCopy((char*)g_pRsGlobal + OFF_RS_HEIGHT, &h, sizeof(h)) || w < 64 || h < 64) return false;
+    float W = (float)w, H = (float)h, k = 448.0f / H;
+    float x0 = 0.0875f * W, x1 = 0.912f * W, y0 = 0.125f * H, y1 = 0.875f * H, b = 0.0095f * H;   // = MapFrame() / InMapFrame()
+    float dx = (x0 + b) * k, dy = (y0 + b) * k, r = (x1 - b) * k, bt = (y1 - b) * k;
+    float s = std::min((bt - dy) / 388.0f, (r - dx) / 640.0f);
+    if(!(s > 0.3f && s <= 1.0f)) return false;
+    g_mfDx = dx; g_mfDy = dy; g_mfS = s; g_mfK = k;
+    return true;
+}
+DECL_HOOKv(Menu_MapUpdate, float dt)
+{
+    void* mm = g_mfMenu;
+    if(!g_cfgMapFit || !mm || !PcMapOn() || !MapFitCompute()) { Menu_MapUpdate(dt); return; }
+    float st[3];
+    if(!SafeCopy((char*)mm + OFF_MM_MAPZOOM, st, sizeof(st)) || !(st[0] > 1.0f && st[0] < 100000.0f)) { Menu_MapUpdate(dt); return; }
+    float* f = (float*)((char*)mm + OFF_MM_MAPZOOM);
+    const float s = g_mfS, dx = g_mfDx, dy = g_mfDy;
+    f[0] = st[0] / s; f[1] = (st[1] - dx) / s; f[2] = (st[2] - dy) / s;     // real -> frame space
+    g_inMapUpd = true;
+    Menu_MapUpdate(dt);
+    g_inMapUpd = false;
+    f[0] = f[0] * s; f[1] = dx + f[1] * s; f[2] = dy + f[2] * s;            // frame space -> real
+    { static bool once = false; if(!once) { once = true; LOGI("PC map: the map fits the frame (offset %.1f, %.1f, scale %.3f)", dx, dy, s); } }
+}
+DECL_HOOK(int, MF_PointerCoords, int i, int* x, int* y, float* p)
+{
+    int r = MF_PointerCoords(i, x, y, p);
+    if(g_inMapUpd && g_mfS > 0)
+    {
+        float ox = g_mfDx / g_mfK, oy = g_mfDy / g_mfK;                       // D in pixels
+        if(x) *x = (int)lroundf(((float)*x - ox) / g_mfS);
+        if(y) *y = (int)lroundf(((float)*y - oy) / g_mfS);
+    }
+    return r;
+}
+DECL_HOOKb(MF_IsTouched, int widget, float* v, int mode)
+{
+    bool r = MF_IsTouched(widget, v, mode);
+    if(g_inMapUpd && r && v && mode == 2 && g_mfS > 0) { v[0] /= g_mfS; v[1] /= g_mfS; }   // a drag (pixels): the same finger move in frame space
+    return r;
+}
+static void MapFitInstall()
+{
+    if(!g_cfgMapFit) { LOGI("PC map: MapFitFrame=0, the stock map limits stay"); return; }
+    g_mfMenu = (void*)aml->GetSym(g_hGame, "gMobileMenu");
+    if(!g_mfMenu) { LOGI("PC map fit: gMobileMenu not found"); return; }
+    bool a = HookAny("Menu_MapUpdate (map fits the frame)", "_Z14Menu_MapUpdatef", (void*)&HookOf_Menu_MapUpdate, (void**)&Menu_MapUpdate);
+    if(!a) return;
+    bool b = HookAny("LIB_PointerGetCoordinates (map)", "_Z25LIB_PointerGetCoordinatesiPiS_Pf", (void*)&HookOf_MF_PointerCoords, (void**)&MF_PointerCoords);
+    bool c = HookAny("CTouchInterface::IsTouched (map)", "_ZN15CTouchInterface9IsTouchedENS_9WidgetIDsEP9CVector2Di", (void*)&HookOf_MF_IsTouched, (void**)&MF_IsTouched);
+    LOGI("PC map fit: update hook on, pointer %s, drag %s", b ? "on" : "off", c ? "on" : "off");
+}
+
 static void InstallExtras()
 {
     InstallFileGuards();
+    MapFitInstall();                                               // 1.4.1
     LegendInstall();                                               // 1.3.7: PC map legend
     PlaceNameInstall();                                            // 1.3.9: PC map place name inside the frame
     SET_TO(fnRasterPush,       aml->GetSym(g_hGame, "_Z19RwRasterPushContextP8RwRaster"));

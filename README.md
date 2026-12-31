@@ -21,6 +21,11 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.4.1
+- PC map: the whole map fits inside the PC frame. Before, the game stopped scrolling at the screen corner, so the top and left of the map were hidden under the frame; now every edge scrolls up to the frame and tap targets stay correct (ini `MapFitFrame=1`, 0 = stock limits).
+- Transparent version: the copy of the game frame is dropped when a game loads or starts and made again (with a new texture) only after half a second of normal gameplay; it is only taken inside a real camera update; "PLEASE WAIT" is always opaque. This fixes the crashes and the loading screens that never finished.
+- Achievements: never load textures or check rules from the HUD while a game is loading.
+
 ## New in 1.4.0
 
 - Achievements: the 34 Definitive Edition achievements (port of the PC mod

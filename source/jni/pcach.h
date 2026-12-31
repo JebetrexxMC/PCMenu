@@ -448,8 +448,8 @@ static void AchDrawPopup()
 static void AchHudFrame()
 {
     if(!g_achOn || !g_cfgEnabled) return;
-    if(!g_resTried) LoadResources();
-    if(!g_resOK) return;
+    if(!g_resOK) return;                                   // 1.4.1: the menu loads the textures, never the HUD (mid frame)
+    if(!InGame() || NowMs() < g_capHoldUntil.load()) return;   // 1.4.1: nothing while a game loads / restarts
     g_achHudMs = NowMs();
     AchEvaluate();
     if(g_achQueue.empty() && !g_achPopMs) return;

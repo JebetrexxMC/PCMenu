@@ -42,9 +42,9 @@
 #define LOGE(...) logger->Error(__VA_ARGS__)
 
 #ifdef PCMENU_TRANSPARENT
-MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.4.0, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.4.1, PCMenu)
 #else
-MYMOD(net.gtasa.pcmenu, PC Menu, 1.4.0, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu, 1.4.1, PCMenu)
 #endif
 NEEDGAME(com.rockstargames.gtasa)
 
@@ -2211,9 +2211,11 @@ static void DrawToast(const Theme& th)
     DrawText(g_bank, Fit(g_bank, g_toast, hs, L.track, 0.70f * L.W), 0.06f * L.W, 0.962f * L.H, hs, L.track, th.sel);
 }
 
+static void CapHold(int ms);                                           // pcextra.h (1.4.1)
 static void DrawLoading()
 {
-    if(!TransparentBackdrop()) FillRect(0, 0, L.W, L.H, COL_BLACK);
+    CapHold(3000);                                                    // 1.4.1: a game is loading / starting: opaque, the copy is dropped
+    FillRect(0, 0, L.W, L.H, COL_BLACK);
     float cap = g_bank.capH * L.itemScale;
     std::string t = Tr("PLEASE WAIT");
     float w = g_bank.Width(t, L.itemScale, L.track);
@@ -2829,7 +2831,7 @@ extern "C" void OnModLoad()
     std::string data = aml->GetAndroidDataPath();             // .../Android/data/<pkg>/files/
     if(data.empty()) { LOGE("AML returned no data path."); return; }
     if(data.back() != '/') data += '/';
-    LOGI("PCMenu 1.4.0%s (%s) starting; data dir %s", kTransparentBuild ? " Transparent" : "", BYBIT("32-bit", "64-bit"), data.c_str());
+    LOGI("PCMenu 1.4.1%s (%s) starting; data dir %s", kTransparentBuild ? " Transparent" : "", BYBIT("32-bit", "64-bit"), data.c_str());
     // 1.2.3: everything lives in files/TYFMC/PCMenu/ and the settings in files/TYFMC/TYFMC.PCMENU.ini (like the other
     // TYFMC mods); an old files/PCMenu/ install still works when the new folder is not there
     g_dirPC   = data + "TYFMC/PCMenu/";

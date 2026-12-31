@@ -1804,6 +1804,34 @@ int main()
         CHECK(HookOf_FG_CloseFile(g) == 1); CHECK(realCF == 1);
     }
 
+    {   // 1.4.1: the stock map scrolls up to the PC frame (fake Menu_MapUpdate = the game's edge limits, 448 high virtual screen)
+        printf("S121 1.4.1: map fits the PC frame\n");
+        static float mm[64]; memset(mm, 0, sizeof(mm));
+        g_mfMenu = mm; float* f = (float*)((char*)mm + OFF_MM_MAPZOOM);
+        struct FakeMap { static void Upd(float) { float* f = (float*)((char*)g_mfMenu + OFF_MM_MAPZOOM);
+            f[1] += 1000; f[2] += 1000;                                                     // drag far to the bottom right = show the top left
+            if(f[1] - f[0] > 0) f[1] = f[0];  if(f[1] + f[0] < 640) f[1] = 640 - f[0];       // left 0, right 640
+            if(f[2] - f[0] > 0) f[2] = f[0];  if(f[2] + f[0] < 388) f[2] = 388 - f[0]; } };    // top 0, bottom 388
+        Menu_MapUpdate = &FakeMap::Upd;
+        int ok0 = g_cfgPcMap, k0 = g_kind, v0 = g_view; g_cfgPcMap = true; g_kind = SK_ROOT; g_view = VIEW_MAP;
+        f[0] = 500; f[1] = 320; f[2] = 224;
+        HookOf_Menu_MapUpdate(0.016f);
+        CHECK(MapFitCompute());
+        float k = 448.0f / (float)fakeRs[3];
+        float left = (f[1] - f[0]) / k, top = (f[2] - f[0]) / k;                            // map edges in pixels
+        float fl = 0.0875f * fakeRs[2] + 0.0095f * fakeRs[3], ft = 0.125f * fakeRs[3] + 0.0095f * fakeRs[3];
+        CHECK(fabsf(left - fl) < 1.5f); CHECK(fabsf(top - ft) < 1.5f);
+        CHECK(fabsf(f[0] - 500.0f) < 0.01f);                                                // zoom unchanged
+        f[1] -= 5000; f[2] -= 5000; HookOf_Menu_MapUpdate(0.016f);                           // the other way: bottom / right edges inside the frame
+        float bottom = (f[2] + f[0]) / k, right = (f[1] + f[0]) / k;
+        CHECK(bottom <= 0.875f * fakeRs[3] - 0.0095f * fakeRs[3] + 1.5f); CHECK(right <= 0.912f * fakeRs[2] + 1.5f);
+        g_inMapUpd = true; int px = 1000, py = 500; struct FP { static int P(int, int* x, int* y, float*) { *x = 1000; *y = 500; return 1; } };
+        MF_PointerCoords = &FP::P; HookOf_MF_PointerCoords(0, &px, &py, NULL); g_inMapUpd = false;
+        CHECK(px != 1000 && py != 500);
+        g_view = VIEW_MAIN; f[0] = 500; f[1] = 0; f[2] = 0; HookOf_Menu_MapUpdate(0.016f); CHECK(fabsf(f[1] - 500.0f) < 0.01f);   // not the PC map view: the stock limits
+        g_cfgPcMap = ok0; g_kind = k0; g_view = v0; g_mfMenu = NULL;
+    }
+
     {   // 1.4.0: achievements
         printf("S120 1.4.0: achievements (menu entry, page, rules, file, popup)\n");
         static uint8_t ss[0x9400]; static float stv[400]; static uint8_t hours = 10; static int32_t area = 0; static float turf = 0;
