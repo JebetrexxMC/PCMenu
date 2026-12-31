@@ -1111,6 +1111,7 @@ static void InstallExtras()
 {
     InstallFileGuards();
     LegendInstall();                                               // 1.3.7: PC map legend
+    PlaceNameInstall();                                            // 1.3.9: PC map place name inside the frame
     SET_TO(fnRasterPush,       aml->GetSym(g_hGame, "_Z19RwRasterPushContextP8RwRaster"));
     SET_TO(fnRasterPop,        aml->GetSym(g_hGame, "_Z18RwRasterPopContextv"));
     SET_TO(fnRasterRenderFast, aml->GetSym(g_hGame, "_Z18RwRasterRenderFastP8RwRasterii"));

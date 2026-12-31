@@ -799,6 +799,23 @@ int main()
             MobileMenu_Render = fStockRender; g_pTraces = NULL; g_pLegList = NULL; g_pLegCount = NULL; g_legRecN = g_legShowN = 0;
             CHECK(!LegendName(35).empty()); CHECK(LegendName(2).empty() && LegendKey(63) && !strcmp(LegendKey(63), "LG_34"));
         }
+        // ---- 1.3.9: the place name under the finger is printed inside the PC map frame (stock: bottom right of the screen)
+        {
+            static uint16_t area[] = { 'G', 'A', 'N', 'T', 'O', 'N', 0 }, other[] = { 'X', 0 };
+            static float px = -1, py = -1; static uint16_t* pt = NULL;
+            PlaceName_GetForMap = [](void*, float, float) -> uint16_t* { return area; };
+            Font_PrintString = [](float x, float y, uint16_t* t) { px = x; py = y; pt = t; };
+            float sx = L.W - 0.0402f * L.H, sy = L.H - 0.2009f * L.H;          // where Menu_MapRender puts it
+            Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP);
+            float x0, y0, x1, y1; MapFrame(x0, y0, x1, y1);
+            { FlagGuard g(g_inRender); uint16_t* r = HookOf_PlaceName_GetForMap(NULL, 1, 2); HookOf_Font_PrintString(sx, sy, other); CHECK(px == sx && py == sy);   // other texts: untouched
+              HookOf_Font_PrintString(sx, sy, r); CHECK(pt == area && px > x0 && px < x1 && py > y0 && py + 0.034f * L.H < y1 && px > L.W * 0.8f && py > L.H * 0.7f);   // inside the frame, bottom right
+              HookOf_Font_PrintString(sx, sy, r); CHECK(px == sx); }             // once per GetForMap
+            { HookOf_PlaceName_GetForMap(NULL, 1, 2); HookOf_Font_PrintString(sx, sy, area); CHECK(px == sx); }   // not from the stock render: untouched
+            MapBackTap(); CHECK(g_view == VIEW_MAIN);
+            { FlagGuard g(g_inRender); HookOf_PlaceName_GetForMap(NULL, 1, 2); HookOf_Font_PrintString(sx, sy, area); CHECK(px == sx); }   // not the PC map: untouched
+            Reset();
+        }
     }
 
     // =================================================================================== R6: v1.1.6 languages

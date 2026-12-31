@@ -21,6 +21,11 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.9
+
+- PC map: the place name (area / zone) shown while your finger is on the map is now drawn inside the bottom right
+  corner of the PC map frame, instead of at the bottom right of the whole screen outside the frame.
+
 ## New in 1.3.8
 
 - The PC map legend now uses the game's real legend: the list the game builds while drawing the map blips is taken

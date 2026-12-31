@@ -78,6 +78,29 @@ DECL_HOOKv(Radar_DrawBlips, float size)
     Radar_DrawBlips(size);
     if(g_cfgMapLegend && g_inRender && PcMapOn()) LegendTakeList();
 }
+/* 1.3.9: the place name under the finger. Menu_MapRender prints it (CPlaceName::GetForMap -> CFont::PrintString, right
+   aligned) at the bottom right of the whole screen: x = width - 0.040 H, top y = height - 0.201 H, i.e. outside the PC map
+   frame, under / over the black border. Under the PC map it is moved into the bottom right corner of the frame, like the PC. */
+static uint16_t* g_placeText = NULL;               // what GetForMap returned this frame (only that string is moved)
+static bool g_placeHook = false;
+DECL_HOOK(uint16_t*, PlaceName_GetForMap, void* self, float x, float y)
+{
+    uint16_t* r = PlaceName_GetForMap(self, x, y);
+    if(g_inRender && PcMapOn()) g_placeText = r;
+    return r;
+}
+static void PlaceNamePos(float& x, float& y)       // right edge / top of the text, inside the frame
+{
+    float x0, y0, x1, y1; MapFrame(x0, y0, x1, y1);
+    float b = 0.0095f * L.H;
+    x = x1 - b - 0.022f * L.H;
+    y = y1 - b - 0.020f * L.H - 0.034f * L.H;      // (font style 3 at scale 0.00179 H: about 0.034 H high)
+}
+DECL_HOOKv(Font_PrintString, float x, float y, uint16_t* text)
+{
+    if(text && text == g_placeText && g_inRender && PcMapOn()) { PlaceNamePos(x, y); g_placeText = NULL; }
+    Font_PrintString(x, y, text);
+}
 static void LegendFrameBegin()                     // MobileMenu::Render: what the last frame's stock legend held
 {
     if(g_legRecN > 0) { memcpy(g_legShow, g_legRec, sizeof(int) * (size_t)g_legRecN); g_legShowN = g_legRecN; g_legQuiet = 0; }
@@ -223,6 +246,14 @@ static void LegendFingerUp(float x, float y, bool moved)   // HandleRootTouch, t
 static void LegendReset() { g_legendOn = false; g_legTapUpMs = -100000; g_legSecond = false; g_legDownInside = false; }
 
 static bool HookAny(const char* what, const char* sym, void* hook, void** orig);   // pcextra.h
+static void PlaceNameInstall()
+{
+    if(!g_cfgPcMap) return;
+    bool a = HookAny("CPlaceName::GetForMap (PC map: the place name)", "_ZN10CPlaceName9GetForMapEff", (void*)&HookOf_PlaceName_GetForMap, (void**)&PlaceName_GetForMap);
+    bool b = a && HookAny("CFont::PrintString (PC map: the place name inside the frame)", "_ZN5CFont11PrintStringEffPt", (void*)&HookOf_Font_PrintString, (void**)&Font_PrintString);
+    g_placeHook = a && b;
+    LOGI("PC map place name: %s", g_placeHook ? "moved into the map frame" : "stock position (hook missing)");
+}
 static void LegendInstall()
 {
     if(!g_cfgMapLegend) { LOGI("PC map legend is off (MapLegend=0)"); return; }
