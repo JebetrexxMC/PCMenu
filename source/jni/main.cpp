@@ -42,9 +42,9 @@
 #define LOGE(...) logger->Error(__VA_ARGS__)
 
 #ifdef PCMENU_TRANSPARENT
-MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.3.9, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.4.0, PCMenu)
 #else
-MYMOD(net.gtasa.pcmenu, PC Menu, 1.3.9, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu, 1.4.0, PCMenu)
 #endif
 NEEDGAME(com.rockstargames.gtasa)
 
@@ -258,6 +258,7 @@ static bool  g_cfgIdGxt       = true;    // IndonesianText=0 turns off the use o
 static bool  g_cfgIdGxtLog    = true;    // IndonesianTextLog=0: do not write idgxt_missing.txt (the texts the file lacks)
 static bool  g_cfgArMirror    = true;    // ArabicMirror=0 keeps the PC layout (labels left, values right) in Arabic too; 1 mirrors it (right to left)
 static bool  g_cfgMpButton    = false;   // 1.3.5: the MULTIPLAYER button is gone from the title menu (MultiplayerButton is ignored)
+static bool  g_cfgAch         = true;    // Achievements=1 (1.4.0): the PC achievements (ACHIEVEMENTS in the menu, popup in game)
 static bool  g_cfgPcMap       = true;    // PCMap=1 (1.3.5): MAP looks like the PC map screen (framed map, BACK bottom left, help bottom right); 0 = the plain stock map
 static int   g_cfgLang        = 0;       // Language= in pcmenu.ini (also set from the Language page): 0 = follow the game, LG_ID = Indonesian, LG_AR = Arabic (the game itself has neither text file)
 static bool  g_arOK           = false;   // the Arabic glyph atlases (bank_ar / beck_ar) were found: only then Arabic can be chosen
@@ -350,6 +351,10 @@ static bool TexSize(void* tex, int& w, int& h);                          // pcex
 static bool MapGameBehind(float x0, float y0, float x1, float y1);       // pcextra.h (1.3.6)
 static bool TransparentPicture();
 static void LoadResources();
+struct Touch;
+static void AchOpen(); static void AchTouch(const Touch& t); static void DrawAchView(); static void AchNav(bool up, bool down, bool accept, bool back);   // pcach.h (1.4.0)
+static void AchHudFrame(); static void AchInstall(); static void AchLeave(bool sound);
+static bool g_achOn = false;   // Achievements=1 and the game symbols were found
 static std::string OwnerOf(uintptr_t addr);
 static void LoadConfig()
 {
@@ -369,6 +374,7 @@ static void LoadConfig()
         if(k == "Enabled")            g_cfgEnabled = atoi(v.c_str()) != 0;
         else if(k == "ShowModsInMenu") g_cfgModsInMain = atoi(v.c_str()) != 0;
         else if(k == "MultiplayerButton") { }                                   // 1.3.5: no MULTIPLAYER button any more
+        else if(k == "Achievements")  g_cfgAch = atoi(v.c_str()) != 0;
         else if(k == "PCMap")         g_cfgPcMap = atoi(v.c_str()) != 0;
         else if(k == "Sounds")        g_cfgSounds = atoi(v.c_str()) != 0;
         else if(k == "PCOptions")     g_cfgPCOptions = atoi(v.c_str()) != 0;
@@ -723,8 +729,8 @@ static void SndPlay(Snd& s)
 /* ------------------------------------------------------------------------------------------ */
 /*  Menu model                                                                                  */
 /* ------------------------------------------------------------------------------------------ */
-enum eView { VIEW_MAIN = 0, VIEW_MODS, VIEW_MAP };
-enum eKind { K_STOCK = 0, K_MAP, K_MODS, K_MP };   // K_MP (1.2.4): MULTIPLAYER, handled by the MP mod (libMP) through its "MPMultiplayer" interface
+enum eView { VIEW_MAIN = 0, VIEW_MODS, VIEW_MAP, VIEW_ACH };   // VIEW_ACH: 1.4.0 achievements list
+enum eKind { K_STOCK = 0, K_MAP, K_MODS, K_MP, K_ACH };   // K_MP (1.2.4): MULTIPLAYER, handled by the MP mod (libMP) through its "MPMultiplayer" interface
 enum eScr  { SK_NONE = 0, SK_ROOT, SK_OPTIONS, SK_PAGE, SK_START };   // which kind of stock screen the PC menu currently replaces (SK_START = Start Game: New / Load / Delete tiles)
 enum ePageStyle { PS_SETTINGS = 0, PS_SLOTS, PS_DIALOG, PS_TILES_CENTER, PS_TILES_LEFT, PS_STATS, PS_BRIEF };   // PS_STATS / PS_BRIEF: 1.3.2   // how the current page is laid out
 enum eModRow { MR_FILE = 0, MR_TAB, MR_SETTINGS };
@@ -1511,7 +1517,7 @@ static std::string OptionsTitle() { return SmallWords(TitleCase(MenuLabel("OPTIO
 static void BuildEntries()
 {
     g_entries.clear();
-    #define PUSH(_en, _kind, _key, _fb, _tbl) { Entry e; e.label = MenuLabel(_en, _key, _tbl); if(_kind == K_MAP) e.label = MenuLabel("MAP", "FEH_MAP"); if(_kind == K_MODS) e.label = Tr("MODS"); if(_kind == K_MP) e.label = Tr("MULTIPLAYER"); e.kind = _kind; e.key = _key; e.fallback = _fb; g_entries.push_back(e); }
+    #define PUSH(_en, _kind, _key, _fb, _tbl) { Entry e; e.label = MenuLabel(_en, _key, _tbl); if(_kind == K_MAP) e.label = MenuLabel("MAP", "FEH_MAP"); if(_kind == K_MODS) e.label = Tr("MODS"); if(_kind == K_MP) e.label = Tr("MULTIPLAYER"); if(_kind == K_ACH) e.label = Tr("ACHIEVEMENTS"); e.kind = _kind; e.key = _key; e.fallback = _fb; g_entries.push_back(e); }
     if(g_isPause)
     {
         PUSH("RESUME",         K_STOCK, "FEP_RES", fnOnResume,    false);
@@ -1519,6 +1525,7 @@ static void BuildEntries()
         // 1.2.7: no MULTIPLAYER in the pause menu (title menu only)
         PUSH("MAP",            K_MAP,   "",        NULL,          false);
         PUSH("STATS",          K_STOCK, "FEH_STA", fnOnStats,     false);
+        if(g_cfgAch) PUSH("ACHIEVEMENTS", K_ACH, "", NULL, false);   // 1.4.0 (PC: Stats > Achievements)
         PUSH("BRIEF",          K_STOCK, "FEH_BRI", fnOnBriefs,    false);
         PUSH("OPTIONS",        K_STOCK, "FEP_OPT", fnOnSettings,  false);
         if(g_cfgModsInMain) PUSH("MODS", K_MODS, "", NULL, false);
@@ -1528,13 +1535,14 @@ static void BuildEntries()
     {
         if(FindStock("FEP_RES")) PUSH("RESUME", K_STOCK, "FEP_RES", fnOnResume, false);
         PUSH("START GAME", K_STOCK, "FEP_STG", fnOnStartGame, false);
+        if(g_cfgAch) PUSH("ACHIEVEMENTS", K_ACH, "", NULL, false);   // 1.4.0: the list can be read without a game
         // 1.3.5: no MULTIPLAYER on the title menu either
         PUSH("OPTIONS",    K_STOCK, "FEP_OPT", fnOnSettings,  false);
         if(g_cfgModsInMain) PUSH("MODS", K_MODS, "", NULL, false);
         PUSH("QUIT GAME",  K_STOCK, "FEP_QUI", fnOnExit,      false);
     }
     #undef PUSH
-    if(g_sel >= (int)g_entries.size()) g_sel = 0;
+    if(g_view == VIEW_MAIN && g_sel >= (int)g_entries.size()) g_sel = 0;   // (1.4.0: only the main view: the Mods / Achievements lists keep their own row)
 }
 
 static std::string ModDisplayName(const std::string& file, bool isDir)
@@ -1758,6 +1766,7 @@ static void ActivateMain(int idx)
     SndPlay(g_sndSelect);
     if(e.kind == K_MAP) { g_view = VIEW_MAP; g_mapPass = false; LegendReset(); SetMapMode(g_mmForInert, 1); NoteGangTerritory(); return; }   // the stock map becomes visible and scrollable at once
     if(e.kind == K_MODS) { OpenView(VIEW_MODS); return; }
+    if(e.kind == K_ACH)  { AchOpen(); return; }
     const StockItem* it = FindStock(e.key);
     VoidFn cb = it ? it->cb : e.fallback;
     if(MenuPending()) return;                                      // the previous screen change has not finished yet
@@ -2087,6 +2096,7 @@ static void HandleRootTouch(const Touch& t)
         g_prevDown = down; return;
     }
 
+    if(g_view == VIEW_ACH) { AchTouch(t); return; }   // 1.4.0
     bool mods = (g_view == VIEW_MODS);
     if(down && !g_prevDown)                       // finger went down
     {
@@ -2499,6 +2509,7 @@ static void DrawDialogPage()
 }
 
 #include "pcextra.h"
+#include "pcach.h"                   // 1.4.0: achievements
 
 /* ---- 1.2.3: menu arrow (pc/images/arrow_custom.png first, then pc/images/arrow.png) ----
    The arrow was read once and drawn with the crop of the stock 64x128 picture, so an edited arrow.png came out cut /
@@ -2590,6 +2601,7 @@ static void PaintPC(int kind, void* top)
         BuildEntries();
         if(g_view == VIEW_MAIN)      DrawMainView();
         else if(g_view == VIEW_MODS) DrawModsView();
+        else if(g_view == VIEW_ACH)  DrawAchView();
         else if(g_view == VIEW_MAP && g_cfgPcMap) DrawMapView();   // 1.3.5: PC map screen over the stock map (PCMap=0: the stock map alone)
     }
     else if(kind == SK_OPTIONS || kind == SK_START) DrawOptionsPage();
@@ -2692,7 +2704,7 @@ DECL_HOOKv(CAudioEngine_ReportFrontendAudioEvent, void* self, int ev, float a, f
 DECL_HOOKb(BackPressed_hook, void)
 {
     bool r = BackPressed_hook();
-    if(g_inStockUpdate && (g_kind == SK_OPTIONS || g_kind == SK_PAGE || g_kind == SK_START || (g_kind == SK_ROOT && g_view == VIEW_MODS)))
+    if(g_inStockUpdate && (g_kind == SK_OPTIONS || g_kind == SK_PAGE || g_kind == SK_START || (g_kind == SK_ROOT && (g_view == VIEW_MODS || g_view == VIEW_ACH))))
     {                                              // our UI owns Back here: remember a real key press, never let the stock code act on it
         if(r) g_backRequested = true;
         return false;
@@ -2766,7 +2778,7 @@ DECL_HOOKv(MobileMenu_Update, void* self)
             g_backRequested = false;
             if(g_nav == NAV_NONE)
             {
-                if(kind2 == SK_ROOT) { SndPlay(g_sndBack); if(g_view == VIEW_MODS) OpenView(VIEW_MAIN); else g_view = VIEW_MAIN; }
+                if(kind2 == SK_ROOT) { SndPlay(g_sndBack); if(g_view == VIEW_MODS) OpenView(VIEW_MAIN); else if(g_view == VIEW_ACH) AchLeave(false); else g_view = VIEW_MAIN; }
                 else DoBack(true);
             }
             g_prevDown = false;
@@ -2817,7 +2829,7 @@ extern "C" void OnModLoad()
     std::string data = aml->GetAndroidDataPath();             // .../Android/data/<pkg>/files/
     if(data.empty()) { LOGE("AML returned no data path."); return; }
     if(data.back() != '/') data += '/';
-    LOGI("PCMenu 1.3.9%s (%s) starting; data dir %s", kTransparentBuild ? " Transparent" : "", BYBIT("32-bit", "64-bit"), data.c_str());
+    LOGI("PCMenu 1.4.0%s (%s) starting; data dir %s", kTransparentBuild ? " Transparent" : "", BYBIT("32-bit", "64-bit"), data.c_str());
     // 1.2.3: everything lives in files/TYFMC/PCMenu/ and the settings in files/TYFMC/TYFMC.PCMENU.ini (like the other
     // TYFMC mods); an old files/PCMenu/ install still works when the new folder is not there
     g_dirPC   = data + "TYFMC/PCMenu/";

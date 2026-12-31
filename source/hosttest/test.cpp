@@ -281,6 +281,7 @@ int main()
     g_bank.Load("bank"); g_beck.Load("beck"); g_bank.LoadArabic("bank_ar"); g_beck.LoadArabic("beck_ar"); g_bank.tex = (void*)1; g_beck.tex = (void*)2;   // real glyph metrics; textures are replayed by the preview script
     g_texArrow = (void*)3; g_texBack = (void*)4; for(int i = 2; i <= 5; ++i) g_texBg[i] = (void*)(uintptr_t)(10 + i);
     g_resTried = g_resOK = true; g_cfgSounds = false; g_cfgEnabled = true; g_cfgPCOptions = true;
+    g_cfgAch = false;                                   // 1.4.0: the older scenarios count the menu rows without ACHIEVEMENTS (own scenario at the end)
     fnDrawSprite = fSprite; fnDrawQuad = fQuad; fnRenderState = fRS; fnPtrCoords = fCoords; fnPtrButton = fBtn;
     g_pointers = fakePointers; g_libBase = 0;
 #ifndef OLD_SOURCE
@@ -1801,6 +1802,91 @@ int main()
         CHECK(g == 0x1234); CHECK(g_missingFiles == 1);
         CHECK(HookOf_FG_LoadLine(g) != NULL); CHECK(realLL == 1);
         CHECK(HookOf_FG_CloseFile(g) == 1); CHECK(realCF == 1);
+    }
+
+    {   // 1.4.0: achievements
+        printf("S120 1.4.0: achievements (menu entry, page, rules, file, popup)\n");
+        static uint8_t ss[0x9400]; static float stv[400]; static uint8_t hours = 10; static int32_t area = 0; static float turf = 0;
+        static uint8_t wanted[0x40]; static uint8_t players[0x200];
+        memset(ss, 0, sizeof(ss)); memset(stv, 0, sizeof(stv));
+        auto SG  = [](int idx, int32_t v) { memcpy(ss + idx * 4, &v, 4); };
+        auto SGB = [](int off, int32_t v) { memcpy(ss + off, &v, 4); };
+        fnStatValue = [](unsigned short id) -> float { return id < 400 ? stv[id] : 0.0f; };
+        fnPlayerWanted = [](int) -> void* { return (void*)wanted; };
+        g_pScriptSpace = ss; g_pClockHours = &hours; g_pCurrArea = &area; g_pTurfPercent = &turf; g_pWorldPlayers = players;
+        mkdir("/tmp/pcm_ach", 0777); remove("/tmp/pcm_ach/achievements.txt");
+        std::string keepDir = g_dirPC; g_dirPC = "/tmp/pcm_ach/";
+        g_cfgAch = true; g_achOn = true; g_achLoaded = false; for(int i = 0; i < A_COUNT; ++i) g_achGot[i] = false; g_achMeals = 0; g_achQueue.clear(); g_achPopMs = 0;
+        g_texAchTried = true; g_texAch = getenv("PCM_ACHATLAS") ? (void*)7 : NULL;
+
+        depth = 0; pending = NULL; Sync(); PushNow(rootScr); Idle(3);
+        CHECK(g_kind == SK_ROOT && g_isPause);
+        BuildEntries();
+        int ia = -1, is = -1; for(int i = 0; i < (int)g_entries.size(); ++i) { if(g_entries[i].kind == K_ACH) ia = i; if(g_entries[i].key && !strcmp(g_entries[i].key, "FEH_STA")) is = i; }
+        CHECK(ia >= 0 && ia == is + 1 && g_entries[ia].label == "ACHIEVEMENTS");   // right after STATS
+        { bool wp = g_isPause; g_isPause = false; BuildEntries(); bool any = std::any_of(g_entries.begin(), g_entries.end(), [](const Entry& e) { return e.kind == K_ACH; }); CHECK(any); g_isPause = wp; BuildEntries(); }
+        ComputeLayout(); Tap(L.cx, rootY(ia));
+        CHECK(g_view == VIEW_ACH && g_sel == 0);
+
+        // rules: the first check only takes reference values
+        fakeNow += 5000; AchEvaluate(); CHECK(AchUnlockedCount() == 0);
+        SG(0x1c0, 1); fakeNow += 200; AchEvaluate(); CHECK(g_achGot[A_GETTING_STARTED]); CHECK(g_achQueue.size() == 1);
+        stv[64] = 999; fakeNow += 200; AchEvaluate(); CHECK(!g_achGot[A_OG]);
+        stv[64] = 1000; fakeNow += 200; AchEvaluate(); CHECK(g_achGot[A_OG]);
+        // Pay 'n' Spray: wanted, then a respray
+        uint32_t wl = 2; memcpy(wanted + 0x2c, &wl, 4); fakeNow += 200; AchEvaluate();
+        wl = 0; memcpy(wanted + 0x2c, &wl, 4); stv[138] = 1; fakeNow += 200; AchEvaluate(); CHECK(g_achGot[A_PAYNSPRAY]);
+        // a respray long after the wanted level: nothing (other achievement)
+        // Cluckin' Bell: food bought outside does not count, inside does
+        stv[200] = 3; fakeNow += 200; AchEvaluate(); CHECK(g_achMeals == 0);
+        area = 9; for(int k = 0; k < 8; ++k) { stv[200] += 1; fakeNow += 200; AchEvaluate(); }
+        CHECK(g_achMeals == 8 && g_achGot[A_EXTRA_DIP]); area = 0;
+        // a long gap (menu / load) resets the references: a big stat jump across it does not unlock Lucky Spinner
+        SGB(0x9378, 1); stv[37] = 5000; fakeNow += 60000; AchEvaluate(); fakeNow += 200; AchEvaluate(); CHECK(!g_achGot[A_LUCKY_SPINNER]);
+        stv[37] = 6500; fakeNow += 200; AchEvaluate(); CHECK(g_achGot[A_LUCKY_SPINNER]); SGB(0x9378, 0);
+        // Today Was a Good Day: 24 clean hours
+        for(int k = 0; k < 25; ++k) { hours = (uint8_t)((hours + 1) % 24); fakeNow += 200; AchEvaluate(); }
+        CHECK(g_achGot[A_GOOD_DAY]);
+        // Toreno: 5 -> 30 in one go
+        SGB(0x7264, 5); fakeNow += 200; AchEvaluate(); SGB(0x7264, 30); fakeNow += 200; AchEvaluate(); CHECK(g_achGot[A_DIRECTIONS]);
+        // Wanted 6
+        wl = 6; memcpy(wanted + 0x2c, &wl, 4); fakeNow += 200; AchEvaluate(); CHECK(g_achGot[A_PUBLIC_ENEMY]); wl = 0; memcpy(wanted + 0x2c, &wl, 4);
+        // throttle: two checks within 100 ms = one
+        SG(0x1ca, 2); fakeNow += 10; AchEvaluate(); CHECK(!g_achGot[A_GREEN_SABRE]); fakeNow += 200; AchEvaluate(); CHECK(g_achGot[A_GREEN_SABRE]);
+        int got = AchUnlockedCount(); CHECK(got == 9);
+
+        // file: saved, read back
+        { for(int i = 0; i < A_COUNT; ++i) g_achGot[i] = false; g_achMeals = 0; AchLoad(); CHECK(AchUnlockedCount() == got && g_achMeals == 8); }
+        // all 33 -> I Ain't No Buster
+        { for(int i = 0; i < A_COUNT - 1; ++i) if(i != A_REMASTERED) g_achGot[i] = true; g_achQueue.clear(); AchUnlock(A_REMASTERED); CHECK(g_achGot[A_NO_BUSTER] && g_achQueue.size() == 2); }
+        { for(int i = 0; i < A_COUNT; ++i) g_achGot[i] = false; AchLoad(); CHECK(AchUnlockedCount() == A_COUNT); }
+
+        // the page: scroll with the controller to the end, BACK
+        for(int i = 0; i < A_COUNT; ++i) g_achGot[i] = (i % 3) != 1;
+        g_sel = 0; g_scroll = 0;
+        Shot("ach_list");
+        for(int k = 0; k < A_COUNT - 1; ++k) AchNav(false, true, false, false);
+        CHECK(g_sel == A_COUNT - 1 && g_scroll > 0 && g_scroll <= AchMaxScroll());
+        Shot("ach_list_end");
+        AchNav(false, true, false, false); CHECK(g_sel == A_COUNT);
+        AchNav(false, false, true, false); CHECK(g_view == VIEW_MAIN && g_sel == ia);
+        // touch: open, drag scroll, BACK tap
+        Tap(L.cx, rootY(ia)); CHECK(g_view == VIEW_ACH);
+        { float y0 = AchListTop() + 0.4f * L.H; Frame(true, L.cx, y0); for(int k = 1; k <= 10; ++k) Frame(true, L.cx, y0 - k * 0.03f * L.H); Frame(false, L.cx, y0 - 0.3f * L.H); Idle(2); CHECK(g_view == VIEW_ACH && g_scroll > 0.2f * L.H); }
+        Tap(L.cx, AchBackY()); CHECK(g_view == VIEW_MAIN);
+        // Android back key on the page goes back to the main view, never to the game
+        Tap(L.cx, rootY(ia)); CHECK(g_view == VIEW_ACH);
+
+        // the popup over the HUD
+        g_achQueue.clear(); g_achPopMs = 0; g_achQueue.push_back(A_GOOD_DAY);
+        int q0 = drawQuads; AchDrawPopup(); CHECK(drawQuads > q0 && g_achPopMs != 0);
+        if(getenv("PCM_SHOTS"))
+        {
+            fakeNow += 400; opsBuf.clear(); ComputeLayout(); FillRect(0, 0, L.W, L.H, Col{ 92, 104, 96, 255 }); AchDrawPopup();
+            std::string pth = std::string(getenv("PCM_SHOTS")) + "/ach_popup.txt"; FILE* f = fopen(pth.c_str(), "w"); if(f) { fputs(opsBuf.c_str(), f); fclose(f); }
+        }
+        fakeNow += 7000; AchDrawPopup(); CHECK(g_achQueue.empty() && g_achPopMs == 0);
+        AchLeave(false); g_cfgAch = false; g_achOn = false; g_dirPC = keepDir; Idle(2);
     }
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

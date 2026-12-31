@@ -257,6 +257,7 @@ DECL_HOOKv(CHud_Draw, void)
 {
     CaptureFrame();                                        // the 3D world is finished, the HUD is not drawn yet
     CHud_Draw();
+    AchHudFrame();                                         // 1.4.0: achievement checks + "Achievement Unlocked" popup over the HUD
 }
 
 /* Draws the paused game (blurred and darkened) as the backdrop. false = nothing drawn: the caller paints its opaque black. */
@@ -408,6 +409,7 @@ static void ControllerNav()
         if(accept) ActivateMain(g_sel);
         return;                                            // (Back on the root = the stock resume / nothing: left to the game)
     }
+    if(g_kind == SK_ROOT && g_view == VIEW_ACH) { AchNav(up, down, accept, back); return; }   // 1.4.0
     if(g_kind == SK_ROOT && g_view == VIEW_MODS)
     {
         int n = (int)g_modRows.size() + 1;                 // + BACK
@@ -1131,6 +1133,10 @@ static void InstallExtras()
         else if(!fnRasterPush || !fnRasterPop || !fnRasterRenderFast || (!fnCurCamera && !g_pScene)) LOGE("Transparent menu: RenderWare raster functions missing: the menu stays opaque");
         else g_capHook = HookAny("CHud::Draw (frame capture)", "_ZN4CHud4DrawEv", (void*)&HookOf_CHud_Draw, (void**)&CHud_Draw);
     }
+
+    AchInstall();                                                          // 1.4.0
+    if(g_achOn && !g_capHook) g_capHook = HookAny("CHud::Draw (achievements)", "_ZN4CHud4DrawEv", (void*)&HookOf_CHud_Draw, (void**)&CHud_Draw);
+    if(g_achOn) LOGI("Achievements: CHud::Draw hook %s", g_capHook ? "on" : "FAILED (no popup, nothing unlocks)");
 
     if(g_cfgController)
     {

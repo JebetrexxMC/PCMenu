@@ -4,6 +4,7 @@ import os
 ROOT=os.environ.get('PCM_DIR','../../files/PCMenu').rstrip('/')+'/pc'
 W=int(sys.argv[3]); H=int(sys.argv[4])
 tex={1:Image.open(f'{ROOT}/fonts/bank.png').convert('RGBA'),2:Image.open(f'{ROOT}/fonts/beck.png').convert('RGBA'),5:Image.open(f'{ROOT}/fonts/bank_ar.png').convert('RGBA'),6:Image.open(f'{ROOT}/fonts/beck_ar.png').convert('RGBA'),3:Image.open(f'{ROOT}/images/arrow.png').convert('RGBA'),4:Image.open(f'{ROOT}/images/back8.png').convert('RGBA')}
+if os.environ.get('PCM_ACHATLAS'): tex[7]=Image.open(os.environ['PCM_ACHATLAS']).convert('RGBA')
 for n in (2,3,4,5): tex[10+n]=Image.open(f'{ROOT}/images/back{n}.png').convert('RGBA')
 cv=Image.new('RGBA',(W,H),(0,0,0,255))
 for ln in open(sys.argv[1]):

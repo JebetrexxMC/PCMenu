@@ -21,6 +21,22 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.4.0
+
+- Achievements: the 34 Definitive Edition achievements (port of the PC mod
+  [AchievementsSA 1.2.0, Steam edition by Cascavel](https://libertycity.net/files/gta-san-andreas/238929-achievementssa.html)),
+  with the same names, descriptions and unlock rules.
+  - ACHIEVEMENTS is in the pause menu right after STATS (PC: Main Menu > Stats > Achievements) and in the title menu.
+    The page looks like the PC one: title top left, "unlocked / 34" top right, icon + name + description rows, scroll bar, BACK.
+  - When one is earned, an "Achievement Unlocked" popup (icon, name, description) shows at the top of the screen for 5 seconds.
+  - Story / stat achievements unlock as soon as a save that already has them is loaded; one-off moments (a casino win,
+    a Pay 'n' Spray escape, a perfect dance...) have to happen while PCMenu is running.
+  - Unlocks are global (all saves) and kept in `PCMenu/achievements.txt`; delete it to lock them all again.
+  - Icons are not shipped (the PC mod's author does not allow re-uploading its files): copy `achievements.txd` from your
+    own download of the PC mod into `PCMenu/pc/achievements/`. Without it, numbered tiles are drawn.
+  - `Achievements=0` in the ini switches it all off.
+- Fix: in a long list (Mods / Achievements) the controller selection no longer jumps back to the top every frame.
+
 ## New in 1.3.9
 
 - PC map: the place name (area / zone) shown while your finger is on the map is now drawn inside the bottom right
