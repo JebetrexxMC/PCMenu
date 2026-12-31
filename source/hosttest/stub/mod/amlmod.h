@@ -11,6 +11,7 @@
 #define DECL_HOOKv(_name, ...) static void (*_name)(__VA_ARGS__); static void HookOf_##_name(__VA_ARGS__)
 #define DECL_HOOKb(_name, ...) static bool (*_name)(__VA_ARGS__); static bool HookOf_##_name(__VA_ARGS__)
 #define DECL_HOOKi(_name, ...) static int  (*_name)(__VA_ARGS__); static int  HookOf_##_name(__VA_ARGS__)
+#define DECL_HOOK(_ret, _name, ...) static _ret (*_name)(__VA_ARGS__); static _ret HookOf_##_name(__VA_ARGS__)
 static bool g_stubHasMp = false;
 class IAML {
 public:

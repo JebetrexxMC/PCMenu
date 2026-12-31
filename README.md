@@ -21,6 +21,10 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.3
+
+- Fixed: the crash while a saved / new game loads (SIGSEGV in `OS_FileGetPosition`, called from `CFileMgr::ReadLine` <- `CFileLoader::LoadLine` <- `CFileLoader::LoadScene` <- `CFileLoader::LoadLevel("gta.dat")`). A map or data file that gta.dat lists but that is not on the device (in the reported log `data\maps\custom.ipl`) gave a NULL file handle that the game reads without checking. PCMenu now logs `data file missing: "..."` and reads such a file as empty, so the game keeps loading. `FileGuard=0` in the ini switches this off.
+
 ## New in 1.3.2
 
 - RESUME / LOAD GAME / NEW GAME: the PC loading screen is there at once. 1.3.1 drew black, then faded the picture in late, because the pictures were only read when the loading had already started. Now the next loading screen's pictures are loaded ahead, one per frame, while the title / pause menu is open, and the picture shows at full brightness from the first frame (the crossfade between pictures stays).

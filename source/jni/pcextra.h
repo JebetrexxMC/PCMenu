@@ -20,6 +20,7 @@ static bool  g_cfgTrBlur       = true;    // TransparentBlur=1
 static int   g_cfgTrDim        = 150;     // TransparentDim=0..255: darkening over the game frame
 static int   g_cfgTrInterval   = 2;       // CaptureInterval=N: capture every N-th game frame
 static bool  g_cfgTrFlip       = false;   // TransparentFlipY=1 if the frame appears upside down on a device
+static bool  g_cfgFileGuard    = true;    // FileGuard=1 (1.3.3): a data file gta.dat lists but that is missing is read as empty instead of crashing
 static bool  g_cfgLoadScreen   = true;    // LoadingScreen=1: PC style loading screen
 static int   g_cfgSplashFirst  = 0;       // SplashFirst / SplashLast: mobilesc<N>.png range
 static int   g_cfgSplashLast   = 27;
@@ -41,6 +42,7 @@ static void ExtraConfig(const std::string& k, const std::string& v)
     else if(k == "TransparentDim")     g_cfgTrDim = std::min(255, std::max(0, i));
     else if(k == "CaptureInterval")    g_cfgTrInterval = std::min(30, std::max(1, i));
     else if(k == "TransparentFlipY")   g_cfgTrFlip = i != 0;
+    else if(k == "FileGuard")          g_cfgFileGuard = i != 0;
     else if(k == "LoadingScreen")      g_cfgLoadScreen = i != 0;
     else if(k == "SplashFirst")        g_cfgSplashFirst = std::min(99, std::max(0, i));
     else if(k == "SplashLast")         g_cfgSplashLast = std::min(99, std::max(0, i));
@@ -974,8 +976,46 @@ DECL_HOOKv(LS_RenderLoadingBar, void)
 /* ------------------------------------------------------------------------------------------ */
 /*  Install (from OnModLoad, after the core hooks)                                              */
 /* ------------------------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------------------------ */
+/*  1.3.3: missing data files. CFileLoader::LoadLevel opens every IDE / IPL that gta.dat lists and
+    never checks CFileMgr::OpenFile: a line such as "IPL DATA\MAPS\custom.ipl" whose file is not
+    there gives handle 0, and CFileMgr::ReadLine(0) -> OS_FileGetPosition(NULL) is a SIGSEGV at 0x4
+    while the game loads (crash logs of 1.3.2 with a 71 mod pack). A failed open is now logged and
+    read as an empty file: LoadLine(0) gives no line and CloseFile(0) does nothing.               */
+#ifdef __aarch64__
+typedef unsigned long long FH_T;
+#else
+typedef unsigned int FH_T;
+#endif
+static int g_missingFiles = 0;
+DECL_HOOK(FH_T, FG_OpenFile, const char* name, const char* mode)
+{
+    FH_T h = FG_OpenFile(name, mode);
+    if(!h && name && g_missingFiles < 64) { ++g_missingFiles; LOGI("data file missing: \"%s\" (mode %s) - read as an empty file instead of crashing", name, mode ? mode : "?"); }
+    return h;
+}
+DECL_HOOK(char*, FG_LoadLine, FH_T h)
+{
+    if(!h) return NULL;
+    return FG_LoadLine(h);
+}
+DECL_HOOK(int, FG_CloseFile, FH_T h)
+{
+    if(!h) return 0;
+    return FG_CloseFile(h);
+}
+static void InstallFileGuards()
+{
+    if(!g_cfgFileGuard) { LOGI("FileGuard=0: missing gta.dat files are not guarded"); return; }
+    bool a = HookLoading("CFileLoader::LoadLine (missing file guard)", BYBIT("_ZN11CFileLoader8LoadLineEj", "_ZN11CFileLoader8LoadLineEy"), (void*)&HookOf_FG_LoadLine, (void**)&FG_LoadLine);
+    bool b = HookLoading("CFileMgr::CloseFile (missing file guard)",  BYBIT("_ZN8CFileMgr9CloseFileEj", "_ZN8CFileMgr9CloseFileEy"), (void*)&HookOf_FG_CloseFile, (void**)&FG_CloseFile);
+    bool c = HookLoading("CFileMgr::OpenFile (missing file log)",     "_ZN8CFileMgr8OpenFileEPKcS1_", (void*)&HookOf_FG_OpenFile, (void**)&FG_OpenFile);
+    LOGI("missing data file guard: LoadLine %s, CloseFile %s, OpenFile log %s", a ? "on" : "off", b ? "on" : "off", c ? "on" : "off");
+}
+
 static void InstallExtras()
 {
+    InstallFileGuards();
     SET_TO(fnRasterPush,       aml->GetSym(g_hGame, "_Z19RwRasterPushContextP8RwRaster"));
     SET_TO(fnRasterPop,        aml->GetSym(g_hGame, "_Z18RwRasterPopContextv"));
     SET_TO(fnRasterRenderFast, aml->GetSym(g_hGame, "_Z18RwRasterRenderFastP8RwRasterii"));

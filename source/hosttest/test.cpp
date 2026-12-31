@@ -1602,6 +1602,21 @@ int main()
         g_selVtCount = keepCount;
     }
 
+    {   // 1.3.3: a gta.dat file that cannot be opened (handle 0) is read as empty, never passed on to the game
+        printf("[missing data file guard]\n");
+        static int realLL = 0, realCF = 0;
+        FG_LoadLine  = [](FH_T h) -> char* { ++realLL; static char l[] = "inst"; return h ? l : (char*)NULL; };
+        FG_CloseFile = [](FH_T h) -> int { ++realCF; return 1; };
+        FG_OpenFile  = [](const char* n, const char* m) -> FH_T { return strstr(n, "custom") ? 0 : 0x1234; };
+        FH_T h = HookOf_FG_OpenFile("data\\maps\\custom.ipl", "rb");
+        CHECK(h == 0); CHECK(g_missingFiles == 1);
+        CHECK(HookOf_FG_LoadLine(h) == NULL); CHECK(realLL == 0);
+        CHECK(HookOf_FG_CloseFile(h) == 0); CHECK(realCF == 0);
+        FH_T g = HookOf_FG_OpenFile("data\\maps\\LA\\LAn.ipl", "rb");
+        CHECK(g == 0x1234); CHECK(g_missingFiles == 1);
+        CHECK(HookOf_FG_LoadLine(g) != NULL); CHECK(realLL == 1);
+        CHECK(HookOf_FG_CloseFile(g) == 1); CHECK(realCF == 1);
+    }
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
