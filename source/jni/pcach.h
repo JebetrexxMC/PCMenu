@@ -323,7 +323,7 @@ static void AchEvaluate()
 /* ------------------------------------------------------------------------------------------ */
 /* Icons: the mod's own achievements.txd (copied by the user from the PC download; PCMenu does not ship it),
    or a ready made pc/achievements/icons.png atlas (8 x 5 cells, ACH01 first). The TXD (D3D9, 35 raw 8888 256 px textures)
-   is read here and packed into one 1024 x 640 texture (128 px cells). */
+   is read here and packed into one 1024 x 1024 texture (128 px cells, 5 rows used). */
 static void* AchAtlasFromTxd(const std::string& path)
 {
     static void* (*fnImgCreate)(int, int, int) = NULL; static void* (*fnImgAlloc)(void*) = NULL;
@@ -338,7 +338,7 @@ static void* AchAtlasFromTxd(const std::string& path)
     auto U32 = [&](size_t o) -> uint32_t { uint32_t v = 0; if(o + 4 <= d.size()) memcpy(&v, &d[o], 4); return v; };
     auto U16 = [&](size_t o) -> uint16_t { uint16_t v = 0; if(o + 2 <= d.size()) memcpy(&v, &d[o], 2); return v; };
     if(U32(0) != 0x16 || U32(12) != 1) { LOGE("Achievement icons: %s is not a texture dictionary", path.c_str()); return NULL; }
-    const int CW = 128, AW = CW * 8, AH = CW * 5;
+    const int CW = 128, AW = CW * 8, AH = CW * 8;   // 1.4.1: power of two (1024 x 640 was rounded up to 1024 x 1024 by the GL raster: read past the image = crash)
     void* img = fnImgCreate(AW, AH, 32); if(!img) return NULL;
     fnImgAlloc(img);
     int stride = 0; uint8_t* px = NULL;
@@ -397,8 +397,8 @@ static void DrawAchIcon(int i, float x0, float y0, float sz, Col tint)
         DrawText(g_bank, n, x0 + (sz - w) * 0.5f, y0 + sz * 0.5f + g_bank.capH * s * 0.5f, s, 0, Col{ tint.r, tint.g, tint.b, tint.a });
         return;
     }
-    int c = kAch[i].icon - 1; float u = (float)(c % 8) / 8.0f, v = (float)(c / 8) / 5.0f;
-    DrawTex(g_texAch, x0, y0, x0 + sz, y0 + sz, u, v, u + 1.0f / 8.0f, v + 1.0f / 5.0f, tint);
+    int c = kAch[i].icon - 1; float u = (float)(c % 8) / 8.0f, v = (float)(c / 8) / 8.0f;   // 1.4.1: 1024 x 1024 atlas, 8 x 5 cells used
+    DrawTex(g_texAch, x0, y0, x0 + sz, y0 + sz, u, v, u + 1.0f / 8.0f, v + 1.0f / 8.0f, tint);
 }
 
 static int AchWrapN(const std::string& s, float scale, float maxW, std::vector<std::string>& out, int maxLines)   // word wrap, the last line is cut with "..."

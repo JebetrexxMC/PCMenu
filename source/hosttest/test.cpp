@@ -1612,7 +1612,7 @@ int main()
           g_cfgLogoHeight = 0; CHECK(!LogoPlace().ok); g_cfgLogoHeight = 0.34f;
           g_lsLogo = keep; L.W = kw; L.H = kh; }
         // pictures are prepared on the main thread (Init), never in the render hook
-        { static int dummy[16];
+        { static int dummy[16]; dummy[1] = 1024; dummy[2] = 512; dummy[3] = 32; dummy[4] = 4096;   // a 1024 x 512 RGBA RwImage (1.4.1: the size is checked)
           fnPngRead = [](const char*) -> void* { return dummy; };
           fnFindRasterFmt = (decltype(fnFindRasterFmt))+[](void*, int, int* w, int* h, int* d, int* f) -> void* { *w = 1024; *h = 512; *d = 32; *f = 0; return NULL; };
           fnRasterCreate = (decltype(fnRasterCreate))+[](int, int, int, int) -> void* { return dummy + 1; };

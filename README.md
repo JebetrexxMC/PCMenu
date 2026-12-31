@@ -24,6 +24,7 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 ## New in 1.4.1
 - PC map: the whole map fits inside the PC frame. Before, the game stopped scrolling at the screen corner, so the top and left of the map were hidden under the frame; now every edge scrolls up to the frame and tap targets stay correct (ini `MapFitFrame=1`, 0 = stock limits).
 - Transparent version: the copy of the game frame is dropped when a game loads or starts and made again (with a new texture) only after half a second of normal gameplay; it is only taken inside a real camera update; "PLEASE WAIT" is always opaque. This fixes the crashes and the loading screens that never finished.
+- Crash fix (device crash log, SIGSEGV in `_rwOpenGLRasterSetImage` from the HUD): the achievement icon atlas was 1024 x 640; the phone's GL raster rounds it up to 1024 x 1024 and copied rows past the end of the picture. The atlas is now 1024 x 1024 (`pc/achievements/icons.png`, replace the old file), and every PNG whose texture comes out bigger than the picture is padded first instead of crashing.
 - Achievements: never load textures or check rules from the HUD while a game is loading.
 
 ## New in 1.4.0

@@ -397,6 +397,36 @@ static void LoadConfig()
 /* ------------------------------------------------------------------------------------------ */
 /*  Textures + font atlases                                                                     */
 /* ------------------------------------------------------------------------------------------ */
+/* 1.4.1: RwImageFindRasterFormat may round a picture up to a power of two (1024 x 640 -> 1024 x 1024 on some devices) and
+   RwRasterSetFromImage then reads the missing rows past the end of the picture: SIGSEGV in _rwOpenGLRasterSetImage (device
+   report, PCMenu 1.4.0, achievement icons). Such a picture is copied into a transparent image of the raster's size first.
+   RwImage: flags, width +4, height +8, depth +0xC, stride +0x10, pixels +0x14 (32 bit) / +0x18 (64 bit). */
+static void* PadImageTo(void* img, int w, int h, const char* what)
+{
+    int iw = 0, ih = 0, id = 0, is = 0; uint8_t* ip = NULL;
+    memcpy(&iw, (uint8_t*)img + 4, 4); memcpy(&ih, (uint8_t*)img + 8, 4); memcpy(&id, (uint8_t*)img + 0xC, 4); memcpy(&is, (uint8_t*)img + 0x10, 4);
+    memcpy(&ip, (uint8_t*)img + BYBIT(0x14, 0x18), sizeof(ip));
+    if(w <= iw && h <= ih) return img;                         // the usual case: same size
+    static void* (*fnImgCreate)(int, int, int) = NULL; static void* (*fnImgAlloc)(void*) = NULL;
+    if(!fnImgCreate) fnImgCreate = (void*(*)(int, int, int))(uintptr_t)aml->GetSym(g_hGame, "_Z13RwImageCreateiii");
+    if(!fnImgAlloc)  fnImgAlloc  = (void*(*)(void*))(uintptr_t)aml->GetSym(g_hGame, "_Z21RwImageAllocatePixelsP7RwImage");
+    void* n = (id == 32 && ip && is >= iw * 4 && fnImgCreate && fnImgAlloc && w > 0 && h > 0 && w <= 8192 && h <= 8192) ? fnImgCreate(w, h, 32) : NULL;
+    uint8_t* np = NULL; int ns = 0;
+    if(n) { fnImgAlloc(n); memcpy(&ns, (uint8_t*)n + 0x10, 4); memcpy(&np, (uint8_t*)n + BYBIT(0x14, 0x18), sizeof(np)); }
+    if(!n || !np || ns < w * 4)
+    {
+        if(n) fnImgDestroy(n);
+        fnImgDestroy(img);
+        LOGE("PNG %s: %dx%d (depth %d) needs a %dx%d texture here: not loaded (use power of two sizes)", what, iw, ih, id, w, h);
+        return NULL;
+    }
+    memset(np, 0, (size_t)ns * h);
+    int cw = std::min(iw, w), ch = std::min(ih, h);
+    for(int y = 0; y < ch; ++y) memcpy(np + (size_t)y * ns, ip + (size_t)y * is, (size_t)cw * 4);
+    fnImgDestroy(img);
+    LOGI("PNG %s: %dx%d padded to %dx%d (power of two texture)", what, iw, ih, w, h);
+    return n;
+}
 static void* LoadPNG(const std::string& rel)
 {
     std::string abs = g_dirPC + rel;
@@ -406,6 +436,8 @@ static void* LoadPNG(const std::string& rel)
     void* tex = NULL;
     int w, h, d, flags;
     fnFindRasterFmt(img, 4 /*rwRASTERTYPETEXTURE*/, &w, &h, &d, &flags);
+    img = PadImageTo(img, w, h, rel.c_str());                  // 1.4.1: the raster can be bigger (power of two) than the picture
+    if(!img) return NULL;
     if(void* raster = fnRasterCreate(w, h, d, flags))
     {
         fnRasterFromImg(raster, img);
