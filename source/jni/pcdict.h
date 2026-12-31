@@ -336,6 +336,10 @@ static const DictEntry kDict[] = {
     { "SMALL", "PETIT", "KLEIN", "PICCOLO", "PEQUENO", "KECIL", "صغير" },
     { "LARGE", "GRAND", "GROSS", "GRANDE", "GRANDE", "BESAR", "كبير" },
     { "BIG", "GRAND", "GROSS", "GRANDE", "GRANDE", "BESAR", "كبير" },
+    { "DRAG - SCROLL", "GLISSER - DEFILER", "ZIEHEN - SCROLLEN", "TRASCINA - SCORRI", "ARRASTRAR - DESPLAZAR", "GESER - GULIR", "اسحب - تمرير" },
+    { "PINCH - ZOOM", "PINCER - ZOOM", "ZWEI FINGER - ZOOM", "PIZZICA - ZOOM", "PELLIZCAR - ZOOM", "CUBIT - ZOOM", "قرص - تكبير" },
+    { "TAP - TARGET", "TOUCHER - CIBLE", "TIPPEN - ZIEL", "TOCCA - OBIETTIVO", "TOCAR - OBJETIVO", "KETUK - TARGET", "انقر - هدف" },
+    { "BACK KEY - BACK", "TOUCHE RETOUR - RETOUR", "ZURUCK-TASTE - ZURUCK", "TASTO INDIETRO - INDIETRO", "TECLA ATRAS - ATRAS", "TOMBOL KEMBALI - KEMBALI", "زر الرجوع - رجوع" },
 };
 static const int kDictCount = (int)(sizeof(kDict) / sizeof(kDict[0]));
 #endif

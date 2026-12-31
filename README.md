@@ -21,6 +21,11 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.5
+
+- MAP (pause menu) is the PC map screen now: the map sits in a grey frame on black, BACK bottom left (light blue, like the PC), and the controls bottom right (DRAG - SCROLL, PINCH - ZOOM, TAP - TARGET, BACK KEY - BACK), measured on the PC screenshot `av5KUCQ.png`. The map itself is still the game's own map (scrolling, zoom, target and blips work as before). Only a finger that goes down inside the frame reaches the map, so the stock map buttons under the black border can no longer fire; tap BACK (or the Android back key) to return to the pause menu with MAP selected. `PCMap=0` in the ini brings back the plain stock map.
+- The MULTIPLAYER button is removed from the title (main) menu. `MultiplayerButton` in the ini is ignored.
+
 ## New in 1.3.4
 
 - Loading screen like the PC game: the "Grand Theft Auto San Andreas" logo is no longer part of the pictures (it was baked in at 57% of the picture height, so on a phone it filled ~63% of the screen and the loading bar ran over "San Andreas"). The 24 `mobilesc*.png` pictures now come without it, and the logo is its own layer (`pc/lds/pclogo.png`), drawn bottom left at 34% of the screen height with the loading bar right under it, as wide as the logo (as in the PC screenshot `ymzwv4wpd8p81.jpg`).

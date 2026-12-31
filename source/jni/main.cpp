@@ -42,9 +42,9 @@
 #define LOGE(...) logger->Error(__VA_ARGS__)
 
 #ifdef PCMENU_TRANSPARENT
-MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.3.4, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.3.5, PCMenu)
 #else
-MYMOD(net.gtasa.pcmenu, PC Menu, 1.3.4, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu, 1.3.5, PCMenu)
 #endif
 NEEDGAME(com.rockstargames.gtasa)
 
@@ -216,7 +216,8 @@ static std::string g_cfgBackground = "back8.png";
 static bool  g_cfgIdGxt       = true;    // IndonesianText=0 turns off the use of INDONESIAN.GXT (game texts stay in the game's language)
 static bool  g_cfgIdGxtLog    = true;    // IndonesianTextLog=0: do not write idgxt_missing.txt (the texts the file lacks)
 static bool  g_cfgArMirror    = true;    // ArabicMirror=0 keeps the PC layout (labels left, values right) in Arabic too; 1 mirrors it (right to left)
-static bool  g_cfgMpButton    = true;    // MultiplayerButton=1 (1.2.4): MULTIPLAYER under START GAME (needs the MP mod, libMP)
+static bool  g_cfgMpButton    = false;   // 1.3.5: the MULTIPLAYER button is gone from the title menu (MultiplayerButton is ignored)
+static bool  g_cfgPcMap       = true;    // PCMap=1 (1.3.5): MAP looks like the PC map screen (framed map, BACK bottom left, help bottom right); 0 = the plain stock map
 static int   g_cfgLang        = 0;       // Language= in pcmenu.ini (also set from the Language page): 0 = follow the game, LG_ID = Indonesian, LG_AR = Arabic (the game itself has neither text file)
 static bool  g_arOK           = false;   // the Arabic glyph atlases (bank_ar / beck_ar) were found: only then Arabic can be chosen
 
@@ -320,7 +321,8 @@ static void LoadConfig()
         while(!v.empty() && v[0] == ' ') v.erase(0, 1);
         if(k == "Enabled")            g_cfgEnabled = atoi(v.c_str()) != 0;
         else if(k == "ShowModsInMenu") g_cfgModsInMain = atoi(v.c_str()) != 0;
-        else if(k == "MultiplayerButton") g_cfgMpButton = atoi(v.c_str()) != 0;
+        else if(k == "MultiplayerButton") { }                                   // 1.3.5: no MULTIPLAYER button any more
+        else if(k == "PCMap")         g_cfgPcMap = atoi(v.c_str()) != 0;
         else if(k == "Sounds")        g_cfgSounds = atoi(v.c_str()) != 0;
         else if(k == "PCOptions")     g_cfgPCOptions = atoi(v.c_str()) != 0;
         else if(k == "Scale")         { g_cfgScale = (float)atof(v.c_str()); if(g_cfgScale < 0.5f || g_cfgScale > 2.0f) g_cfgScale = 1.0f; }
@@ -878,6 +880,14 @@ static void SetStockInert(bool on, void* top)
     }
 }
 void* g_mmForInert = NULL;
+/* 1.3.5: PC map screen. The stock map still draws itself (full screen, scrolling / zoom / target are the game's own); the PC menu
+   covers everything outside a framed window like the PC map (frame, BACK bottom left, help text bottom right). Only a finger that
+   goes down inside the frame reaches the stock map, so the stock map buttons under the black border can never fire. */
+static bool g_mapPass = false;          // the current / last finger started inside the map frame: the stock map gets it
+static bool PcMapOn() { return g_cfgPcMap && g_kind == SK_ROOT && g_view == VIEW_MAP; }
+static void MapFrame(float& x0, float& y0, float& x1, float& y1) { x0 = 0.0875f * L.W; x1 = 0.912f * L.W; y0 = 0.125f * L.H; y1 = 0.875f * L.H; }   // measured on the PC map screen (1680x1050)
+static bool InMapFrame(float x, float y) { float x0, y0, x1, y1; MapFrame(x0, y0, x1, y1); float b = 0.0095f * L.H; return x >= x0 + b && x <= x1 - b && y >= y0 + b && y <= y1 - b; }
+static bool InMapBack(float x, float y) { return x <= 0.34f * L.W && y >= 0.885f * L.H; }
 
 static const StockItem* FindStock(const char* key)
 {
@@ -1423,7 +1433,7 @@ static void BuildEntries()
     {
         if(FindStock("FEP_RES")) PUSH("RESUME", K_STOCK, "FEP_RES", fnOnResume, false);
         PUSH("START GAME", K_STOCK, "FEP_STG", fnOnStartGame, false);
-        if(g_cfgMpButton) PUSH("MULTIPLAYER", K_MP, "", NULL, false);
+        // 1.3.5: no MULTIPLAYER on the title menu either
         PUSH("OPTIONS",    K_STOCK, "FEP_OPT", fnOnSettings,  false);
         if(g_cfgModsInMain) PUSH("MODS", K_MODS, "", NULL, false);
         PUSH("QUIT GAME",  K_STOCK, "FEP_QUI", fnOnExit,      false);
@@ -1650,7 +1660,7 @@ static void ActivateMain(int idx)
         SndPlay(g_sndSelect); LOGI("MULTIPLAYER -> MP mod"); MpApi()->Multiplayer(); return;
     }
     SndPlay(g_sndSelect);
-    if(e.kind == K_MAP) { g_view = VIEW_MAP; SetMapMode(g_mmForInert, 1); NoteGangTerritory(); return; }   // the stock map becomes visible and scrollable at once
+    if(e.kind == K_MAP) { g_view = VIEW_MAP; g_mapPass = false; SetMapMode(g_mmForInert, 1); NoteGangTerritory(); return; }   // the stock map becomes visible and scrollable at once
     if(e.kind == K_MODS) { OpenView(VIEW_MODS); return; }
     const StockItem* it = FindStock(e.key);
     VoidFn cb = it ? it->cb : e.fallback;
@@ -1805,7 +1815,7 @@ static void MaskPointers()
     {
         g_ptrMasked[p] = false;
         if(!g_pointers) continue;
-        if(g_kind == SK_ROOT && g_view == VIEW_MAP) continue;   // map view: the stock map (scrolling, its own Back button bottom right) gets the real finger
+        if(g_kind == SK_ROOT && g_view == VIEW_MAP && (!g_cfgPcMap || g_mapPass)) continue;   // map view: the stock map (scrolling, zoom) gets the real finger (PC map: only one that went down inside the frame)
         volatile uint32_t* w = (volatile uint32_t*)(g_pointers + (size_t)p * PTR_STRIDE);
         volatile int* xy = (volatile int*)(g_pointers + (size_t)p * PTR_STRIDE + PTR_X);   // x at +0xC, y at +0x10
         for(int b = 0; b < 3; ++b) { g_savedPtr[p][b] = w[b]; w[b] = 0; }
@@ -1938,12 +1948,31 @@ static void HandlePageTouch(const Touch& t)
 }
 
 static void ActivateModRow(int r);   // pcextra.h
+static int MapEntryIdx() { for(int i = 0; i < (int)g_entries.size(); ++i) if(g_entries[i].kind == K_MAP) return i; return 0; }
+static void LeaveMap(bool sound)    // 1.3.5: the PC map BACK (the stock Back button is under the black border)
+{
+    if(sound) SndPlay(g_sndBack);
+    SetMapMode(g_mmForInert, 0);
+    g_view = VIEW_MAIN; g_sel = MapEntryIdx(); g_prevDown = false; g_pressRow = -1; g_mapPass = false;
+    LOGI("Map left through the PC BACK: PC main view is back");
+}
 static void HandleRootTouch(const Touch& t)
 {
     bool down = t.down;
     float x = (float)t.x, y = (float)t.y;
 
-    if(g_view == VIEW_MAP) { g_prevDown = down; return; }   // the stock map and its own Back button handle the finger; we notice when it leaves the map mode (Update hook)
+    if(g_view == VIEW_MAP)
+    {
+        if(!g_cfgPcMap) { g_prevDown = down; return; }   // plain stock map: it and its own Back button handle the finger; we notice when it leaves the map mode (Update hook)
+        if(down && !g_prevDown) { g_pressX = x; g_pressY = y; g_pressRow = (!g_mapPass && InMapBack(x, y)) ? -2 : -1; if(g_pressRow == -2) g_sel = -2; }
+        else if(!down && g_prevDown)
+        {
+            if(g_pressRow == -2 && InMapBack(x, y)) LeaveMap(true);
+            else if(g_sel == -2) g_sel = MapEntryIdx();
+            g_pressRow = -1;
+        }
+        g_prevDown = down; return;
+    }
 
     bool mods = (g_view == VIEW_MODS);
     if(down && !g_prevDown)                       // finger went down
@@ -2123,6 +2152,41 @@ static void DrawBackButton(const Theme& th)                  // bottom right, li
     std::string back = Tr("BACK");
     float w = g_bank.Width(back, sc, L.track);
     DrawText(g_bank, back, L.W - 0.055f * L.W - w, 0.93f * L.H + cap * 0.5f, sc, L.track, g_sel == -2 ? th.sel : th.dim);
+}
+
+/* 1.3.5: the PC map screen over the stock map: black all around a grey framed window, BACK bottom left, the controls bottom right */
+static void DrawMapView()
+{
+    float x0, y0, x1, y1; MapFrame(x0, y0, x1, y1);
+    float b = 0.0095f * L.H;
+    FillRect(0, 0, L.W, y0, COL_BLACK);                          // black outside the frame (the stock map's own buttons are under it)
+    FillRect(0, y1, L.W, L.H, COL_BLACK);
+    FillRect(0, y0, x0, y1, COL_BLACK);
+    FillRect(x1, y0, L.W, y1, COL_BLACK);
+    const Col edge = { 71, 71, 71, 255 }, frame = { 100, 100, 100, 255 };
+    FillRect(x0, y0, x1, y0 + b, frame); FillRect(x0, y1 - b, x1, y1, frame);
+    FillRect(x0, y0, x0 + b, y1, frame); FillRect(x1 - b, y0, x1, y1, frame);
+    float e = std::max(1.0f, 0.0012f * L.H);
+    FillRect(x0, y0, x1, y0 + e, edge); FillRect(x0, y1 - e, x1, y1, edge); FillRect(x0, y0, x0 + e, y1, edge); FillRect(x1 - e, y0, x1, y1, edge);
+
+    const Theme& th = TH_BLUE;
+    float bs = (0.023f * L.H) / (float)g_bank.capH;              // BACK: cap 2.3% of the screen height, bottom left (PC: x 9%, baseline 95%)
+    std::string back = Tr("BACK");
+    float bw = g_bank.Width(back, bs, L.track);
+    float bx = IsRTL() ? L.W - 0.091f * L.W - bw : 0.091f * L.W;
+    Col bc = (g_sel == -2) ? COL_WHITE : th.sel;
+    DrawText(g_bank, back, bx, 0.95f * L.H, bs, L.track, bc);
+
+    static const char* kHelp[] = { "DRAG - SCROLL", "PINCH - ZOOM", "TAP - TARGET", "BACK KEY - BACK" };
+    float hs = (0.0135f * L.H) / (float)g_bank.capH, step = 0.0235f * L.H, top = 0.897f * L.H;
+    const Col white = { 252, 254, 252, 255 };
+    for(int i = 0; i < 4; ++i)
+    {
+        std::string t = Tr(kHelp[i]);
+        float w = g_bank.Width(t, hs, L.track * 0.6f);
+        float lx = IsRTL() ? 0.048f * L.W : 0.952f * L.W - w;
+        DrawText(g_bank, t, lx, top + step * (float)i + g_bank.capH * hs, hs, L.track * 0.6f, white);
+    }
 }
 
 /* PC style Options list: the tiles of the stock Options screen, centered left of the picture */
@@ -2371,7 +2435,7 @@ static void PaintPC(int kind, void* top)
         BuildEntries();
         if(g_view == VIEW_MAIN)      DrawMainView();
         else if(g_view == VIEW_MODS) DrawModsView();
-        // VIEW_MAP: nothing of ours is drawn - the stock map with its own Back button (bottom right) is all there is
+        else if(g_view == VIEW_MAP && g_cfgPcMap) DrawMapView();   // 1.3.5: PC map screen over the stock map (PCMap=0: the stock map alone)
     }
     else if(kind == SK_OPTIONS || kind == SK_START) DrawOptionsPage();
     else
@@ -2505,6 +2569,8 @@ DECL_HOOKv(MobileMenu_Update, void* self)
     {
         ComputeLayout();
         ReadTouch(touch);                          // real finger state, before the stock menu is blinded
+        if(PcMapOn())                              // 1.3.5: a new finger reaches the stock map only when it goes down inside the frame
+            if(touch.down && !g_prevDown) g_mapPass = InMapFrame((float)touch.x, (float)touch.y);   // (g_prevDown: last frame's finger, kept by HandleRootTouch)
         MaskPointers();
     }
     EnforceMapMode(self, kind);

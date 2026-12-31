@@ -241,6 +241,8 @@ static void Shot(const char* name)
 static void Idle(int n) { for(int i = 0; i < n; ++i) Frame(false, 0, 0); }
 static float StockBackX() { return L.W * 0.96f; } static float StockBackY() { return L.H * 0.95f; }   // the stock Back button of the map: bottom right
 static void StockBackTap() { Frame(true, StockBackX(), StockBackY()); Frame(true, StockBackX(), StockBackY()); Frame(false, StockBackX(), StockBackY()); Idle(2); }
+static float MapBackX() { return L.W * 0.12f; } static float MapBackY() { return L.H * 0.94f; }     // 1.3.5: the PC map BACK, bottom left
+static void MapBackTap() { Frame(true, MapBackX(), MapBackY()); Frame(true, MapBackX(), MapBackY()); Frame(false, MapBackX(), MapBackY()); Idle(2); }
 static void QuickTap(float x, float y) { Frame(true, x, y); Frame(false, x, y); }
 static void Tap(float x, float y) { Frame(true, x, y); Frame(true, x, y); Frame(false, x, y); Idle(12); }
 
@@ -308,17 +310,13 @@ int main()
     }
     PushNow(rootScr); Idle(3);
     CHECK(g_kind == SK_ROOT && g_isPause);
-    {   // 1.2.3: MULTIPLAYER (no MP mod in the test = dimmed, refused with a toast); the rest of the test runs without it
+    {   // 1.3.5: no MULTIPLAYER button anywhere (pause or title menu), even with the old MultiplayerButton=1
         g_cfgMpButton = true; BuildEntries();
-        CHECK(g_entries.size() == 7 && std::none_of(g_entries.begin(), g_entries.end(), [](const Entry& e) { return e.kind == K_MP; }));   // 1.2.7: not in the pause menu
-        const bool wasPause = g_isPause; g_isPause = false; BuildEntries();       // the title menu has it, right under START GAME
-        int mi = -1; for(int i = 0; i < (int)g_entries.size(); ++i) if(g_entries[i].kind == K_MP) mi = i;
-        CHECK(mi > 0 && g_entries[mi - 1].key && !strcmp(g_entries[mi - 1].key, "FEP_STG") && g_entries[mi].label == "MULTIPLAYER" && !MpAvailable());
-        g_toastFrames = 0; ActivateMain(mi); CHECK(g_toastFrames > 0 && g_toast.find("MULTIPLAYER NOT AVAILABLE") == 0 && !MpInstalled());
-        g_stubHasMp = true;                                                    // 1.2.5: an MP without the API: "update", not dimmed
-        g_toastFrames = 0; ActivateMain(mi); CHECK(g_toastFrames > 0 && g_toast.find("UPDATE THE MP MOD") == 0 && MpInstalled());
-        g_stubHasMp = false; g_isPause = wasPause;
-        g_cfgMpButton = false; BuildEntries();
+        CHECK(g_entries.size() == 7 && std::none_of(g_entries.begin(), g_entries.end(), [](const Entry& e) { return e.kind == K_MP; }));
+        const bool wasPause = g_isPause; g_isPause = false; BuildEntries();
+        CHECK(std::none_of(g_entries.begin(), g_entries.end(), [](const Entry& e) { return e.kind == K_MP; }));
+        CHECK(std::any_of(g_entries.begin(), g_entries.end(), [](const Entry& e) { return e.key && !strcmp(e.key, "FEP_STG"); }));
+        g_isPause = wasPause; g_cfgMpButton = false; BuildEntries();
     }
     CHECK(g_entries.size() == 7);
     { bool anyMods = false; for(auto& e : g_entries) if(e.label == "MODS") anyMods = true; CHECK(!anyMods); }
@@ -585,7 +583,7 @@ int main()
     CHECK(opsBuf.find(" 171 131 12 255") == std::string::npos);
     ComputeLayout(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP); opsBuf.clear(); Frame(false, 0, 0);
     CHECK(opsBuf.find(" 171 131 12 255") == std::string::npos);
-    StockBackTap(); CHECK(g_view == VIEW_MAIN);
+    MapBackTap(); CHECK(g_view == VIEW_MAIN);
     // unknown rows in a slot list / dialog: the stock screen stays (nothing to show = nothing hidden)
     ResetToRoot(); Tap(L.cx, rootY(1)); ComputeLayout(); Tap(L.sLabelX + 60, PageRowCY(1)); CHECK(g_kind == SK_PAGE && depth == 3);
     *(void**)(loadItems[0]) = (void*)vtOther; for(int i = 1; i < 9; ++i) *(void**)(loadItems[i]) = (void*)vtOther; Idle(40);
@@ -628,7 +626,7 @@ int main()
         Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP); CHECK(mmBuf[OFF_MM_MAPMODE] == 1);
         Idle(30); CHECK(g_view == VIEW_MAP && mmBuf[OFF_MM_MAPMODE] == 1);
         //    ... and BACK switches it off again, so the buttons that follow (Stats) work
-        ComputeLayout(); StockBackTap(); Idle(2); CHECK(g_view == VIEW_MAIN && mmBuf[OFF_MM_MAPMODE] == 0);
+        ComputeLayout(); MapBackTap(); Idle(2); CHECK(g_view == VIEW_MAIN && mmBuf[OFF_MM_MAPMODE] == 0);
         calls.clear(); ComputeLayout(); Tap(L.cx, rootY(3)); CHECK(std::count(calls.begin(), calls.end(), "stats") == 1 && Alive(4));
         // f) the Android back key leaves the MAP view the same way
         Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && mmBuf[OFF_MM_MAPMODE] == 1);
@@ -712,6 +710,7 @@ int main()
         Tap(L.pOptCx, PageRowCY(1)); Idle(40); CHECK(depth == dpth + 1 && g_kind == SK_PAGE);
 
         // ---- 1. (v1.1.6) the "no gang territory" note is gone, the map view has no PC BACK, the stock Back (bottom right) leaves the map
+        g_cfgPcMap = false;   // PCMap=0: the plain stock map, as before 1.3.5
         Reset(); fakeGang = 0; fakeZones = 100; g_toastFrames = 0; calls.clear();
         Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && mmBuf[OFF_MM_MAPMODE] == 1);
         CHECK(g_toastFrames == 0);                                                    // no note about gang wars any more
@@ -721,6 +720,18 @@ int main()
         Idle(3); CHECK(g_view == VIEW_MAP && mmBuf[OFF_MM_MAPMODE] == 1);
         { int bc = backCalls; StockBackTap(); CHECK(g_view == VIEW_MAIN && mmBuf[OFF_MM_MAPMODE] == 0 && backCalls == bc); }   // the stock Back switched the map off, the PC main view is back
         drawSprites = 0; Frame(false, 0, 0); CHECK(drawSprites > 0);                  // ...and drawn again
+        g_cfgPcMap = true;
+        // ---- 1.3.5: the PC map screen: black around a grey frame, BACK bottom left, help bottom right
+        Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && mmBuf[OFF_MM_MAPMODE] == 1);
+        Shot("pcmap");
+        drawSprites = drawQuads = 0; opsBuf.clear(); Frame(false, 0, 0);
+        CHECK(drawQuads >= 12 && drawSprites > 0);                                    // 4 black + 4 frame + 4 edge quads, BACK + help texts
+        CHECK(opsBuf.find(" 100 100 100 255\n") != std::string::npos && opsBuf.find(" 172 203 241 255\n") != std::string::npos);
+        { int s0 = seenInStock; Frame(true, L.cx, L.H * 0.5f); Frame(true, L.cx + 40, L.H * 0.5f + 20); CHECK(seenInStock >= s0 + 1); Frame(false, L.cx + 40, L.H * 0.5f + 20); }   // inside the frame: the stock map scrolls
+        Idle(3); CHECK(g_view == VIEW_MAP && mmBuf[OFF_MM_MAPMODE] == 1);
+        { int s0 = seenInStock; StockBackTap(); CHECK(seenInStock == s0 && g_view == VIEW_MAP && mmBuf[OFF_MM_MAPMODE] == 1); }   // the stock Back is under the black border: blind
+        MapBackTap(); CHECK(g_view == VIEW_MAIN && mmBuf[OFF_MM_MAPMODE] == 0 && g_sel == 2);   // PC BACK: main view, MAP selected
+        drawSprites = 0; Frame(false, 0, 0); CHECK(drawSprites > 0);
         Reset(); fakeGang = 1; g_toastFrames = 0; Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && g_toastFrames == 0);
         Reset(); fakeGang = 0; g_pGangWars = NULL; g_toastFrames = 0; Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && g_toastFrames == 0);
         g_pGangWars = &fakeGang; fakeGang = 1; Reset();
@@ -894,7 +905,7 @@ int main()
         ComputeLayout(); Tap(L.pOptCx, PageRowCY(1)); CHECK(g_kind == SK_PAGE);
         opsBuf.clear(); Frame(false, 0, 0); pos = opsBuf.find(" 9 9 9 9\n"); CHECK(pos != std::string::npos && opsBuf.find('S') < pos && opsBuf.find('\n', pos) + 1 == opsBuf.size());
         // g) the map view draws nothing of its own, but the overlay still shows
-        Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP); opsBuf.clear(); Frame(false, 0, 0); CHECK(Lines(opsBuf) == 1);
+        Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP); opsBuf.clear(); Frame(false, 0, 0); pos = opsBuf.find(" 9 9 9 9\n"); CHECK(Lines(opsBuf) > 1 && pos != std::string::npos && opsBuf.find('\n', pos) + 1 == opsBuf.size());   // 1.3.5: the PC map, overlay still last
         MobileMenu_Render = fStockRender; stockCallsTail = true; tailCallsPerFrame = 1; Reset();
     }
 
@@ -1133,12 +1144,15 @@ int main()
         slotSilent = false;
 
         // ---- the map: the stock map and its Back button own the finger, their ONE click passes; a repeat of it is dropped
+        g_cfgPcMap = false;
         ResetToRoot(); Clear0(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && Heard() == 1 && sndSel == 1);      // opening the map: our click
         Clear0(); StockBackTap(); Idle(20); CHECK(g_view == VIEW_MAIN); CHECK(engEv[2] == 1 && sndSel == 0 && sndBack == 0 && Heard() == 1);
         Clear0(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP); Clear0(); mapBackDouble = true; StockBackTap(); Idle(20); mapBackDouble = false;
         CHECK(g_view == VIEW_MAIN && engEv[2] == 1 && Heard() == 1);                                        // the stock asked twice within a few ms: one click
         Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP); Clear0(); fakeEscape = true; Frame(false, 0, 0); fakeEscape = false; Idle(20);
         CHECK(g_view == VIEW_MAIN && sndBack == 1 && Heard() == 1);                                         // the Android back key out of the map: our back clip, once
+        g_cfgPcMap = true;                                                                                   // 1.3.5: PC map BACK = our back clip, once
+        Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP); Clear0(); MapBackTap(); Idle(20); CHECK(g_view == VIEW_MAIN && sndBack == 1 && Heard() == 1);
         Idle(40); CHECK(Heard() == 1);                                                                      // and nothing trails after it
 
         // ---- the gate itself: a second request within 150 ms is the same click, a clip is never cut and restarted
