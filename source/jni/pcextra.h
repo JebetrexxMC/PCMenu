@@ -382,8 +382,8 @@ static void ControllerNav()
 /* ------------------------------------------------------------------------------------------ */
 /*  Loading screen                                                                              */
 /* ------------------------------------------------------------------------------------------ */
-/* Threads: on Android the loading screen is drawn by the game's LOADING THREAD (CLoadingScreen::Init starts it, Shutdown stops it)
-   while the main thread keeps loading the world. RenderWare objects must therefore never be created or destroyed from the
+/* Threads (1.3.1: checked in the 2.10 arm64 game: every loading screen frame is drawn on the game thread, see LsBegin; the
+   notes below are from 1.2.1 and still hold for creating RenderWare objects inside the game's camera update): RenderWare objects must therefore never be created or destroyed from the
    RenderSplash hook: that raced the main thread's texture loading and froze the game at the end of a short loading screen
    (New Game / Load). All pictures are loaded on the MAIN thread in the Init hook, before the loading thread starts, and the
    render hook only draws what is ready. */
@@ -604,24 +604,63 @@ static void MusicStart()
 
 static bool LegalScreen() { uint8_t b = 0; if(g_pLsLegal) SafeCopy(g_pLsLegal, &b, 1); return b != 0; }
 
-/* main thread: the loading screen is about to start */
+/* 1.3.1: where the pictures get prepared. Reverse engineered from the 2.10 arm64 libGTASA.so (binary-based):
+   CLoadingScreen::Init(bool, bool) exists but nothing in the game calls it (no PLT slot, no bl / adr reference: it is inlined
+   away), and RenderSplash loads the stock splashes by itself. The 1.2.0 - 1.3.0 Init hook therefore never ran on 64 bit, no
+   picture was prepared and RenderSplash always fell back to the stock screen. A loading screen really starts in
+   CLoadingScreen::DoPCScreenChange (DoGameState, Menu_DrawLoadScreen) and every frame is drawn on the game thread through
+   CLoadingScreen::DisplayPCScreen (NewChunkLoaded, CheckForPump, LoadingScreen(), the fades and other mods such as ZyZModLoader).
+   So the set is prepared at the start of DoPCScreenChange / DisplayPCScreen, before the game's RwCameraBeginUpdate, on the game
+   thread only. CLoadingScreen::Shutdown marks the end of a loading screen so the next one gets fresh pictures. */
+static std::atomic<int64_t> g_lsPrepMs(-100000);
+static std::atomic<bool>    g_lsEnded(true);
+static std::atomic<int>     g_gameTid(0);
+static bool g_lsBeginHook = false, g_lsDispHook = false, g_lsChangeHook = false, g_lsShutHook = false;
+static void NoteGameThread() { if(!g_gameTid.load()) { g_gameTid.store((int)gettid()); LOGI("game thread: tid %d", (int)gettid()); } }
+static bool OnGameThread()   { int t = g_gameTid.load(); return t == 0 || t == (int)gettid(); }
+
+static void LsBegin(const char* from, int64_t gapMs)
+{
+    if(!g_cfgLoadScreen || !OnGameThread()) return;
+    int64_t now = NowMs();
+    bool fresh = g_lsEnded.load() || g_lsSetN.load() <= 0 || now - g_lsLastMs.load() > gapMs;
+    if(!fresh || now - g_lsPrepMs.load() < 1500) return;   // the same loading screen (or prepared a moment ago)
+    if(g_lsScanned && g_lsAvail.empty()) return;            // no mobilesc*.png at all: the stock screen stays
+    g_lsPrepMs.store(now);
+    g_lsEnded.store(false);
+    MpApi();                                                // 1.2.6: MP looked up before the loading screen draws
+    if(!g_resTried) LoadResources();                        // 1.3.1: the very first loading screen comes before any menu frame (fonts for the texts)
+    int64_t t0 = NowMs();
+    PrepareSplashSet();
+    g_lsStartMs = 0;                                        // the render hook restarts its fade / timer
+    g_lsLastMs.store(-100000);
+    LOGI("PC loading screen: started by %s -> %d picture(s) ready", from, g_lsSetN.load());
+    if(!g_lsLogged) { g_lsLogged = true; LOGI("PC loading screen: %d picture(s) prepared on the game thread in %d ms (%s order, %.1f s each)", g_lsSetN.load(), (int)(NowMs() - t0), g_cfgSplashRandom ? "random" : "sequential", g_cfgSplashSec); }
+    MusicStart();
+}
+
+/* main thread: the loading screen is about to start (32 bit builds that still call Init) */
 DECL_HOOKv(LS_Init, bool legal, bool dontReload)
 {
-    MpApi();                                                // 1.2.6: (main thread) MP looked up before the loading thread draws
-    // 1.2.6: also for the legal loading screen. RESUME / START (a save slot) on the title menu is the game's first loading
-    // screen, which starts as the legal screen: 1.2.5 prepared nothing for it, so the stock screen stayed for the whole
-    // load. Now the pictures are ready and the PC screen takes over as soon as the legal text is gone.
-    if(g_cfgLoadScreen && NowMs() - g_lsLastMs.load() > 500)   // (never while a loading thread may still draw the current set)
-    {
-        int64_t t0 = NowMs();
-        PrepareSplashSet();
-        g_lsStartMs = 0;                                    // the render hook restarts its fade / timer
-        g_lsLastMs.store(-100000);
-        LOGI("PC loading screen: Init(legal %d) -> %d picture(s) ready", (int)legal, g_lsSetN.load());
-        if(!g_lsLogged) { g_lsLogged = true; LOGI("PC loading screen: %d picture(s) prepared on the main thread in %d ms (%s order, %.1f s each)", g_lsSetN.load(), (int)(NowMs() - t0), g_cfgSplashRandom ? "random" : "sequential", g_cfgSplashSec); }
-        MusicStart();
-    }
+    NoteGameThread();
+    LsBegin(legal ? "CLoadingScreen::Init (legal)" : "CLoadingScreen::Init", 500);
     LS_Init(legal, dontReload);
+}
+DECL_HOOKv(LS_DoPCScreenChange, unsigned int a, unsigned int b)
+{
+    NoteGameThread();
+    LsBegin("CLoadingScreen::DoPCScreenChange", 1500);
+    LS_DoPCScreenChange(a, b);
+}
+DECL_HOOKv(LS_DisplayPCScreen, void)
+{
+    LsBegin("CLoadingScreen::DisplayPCScreen", 1500);      // before the game's RwCameraBeginUpdate: RenderWare objects may be created here
+    LS_DisplayPCScreen();
+}
+DECL_HOOKv(LS_Shutdown, bool b)
+{
+    g_lsEnded.store(true);
+    LS_Shutdown(b);
 }
 
 /* loading thread: draw only (no RenderWare object is created or destroyed here) */
@@ -729,15 +768,21 @@ static void InstallExtras()
         g_pLsLegal   = (uint8_t*)aml->GetSym(g_hGame, "_ZN14CLoadingScreen14m_bLegalScreenE");
         if(!g_pLsPercent) { uintptr_t p = 0; if(SafeCopy((void*)(g_libBase + BYBIT(0x677FA8, 0x84DF70)), &p, sizeof(p)) && p) g_pLsPercent = (float*)p; }
         if(!g_pLsLegal)   { uintptr_t p = 0; if(SafeCopy((void*)(g_libBase + BYBIT(0x67611C, 0x84A298)), &p, sizeof(p)) && p) g_pLsLegal = (uint8_t*)p; }
-        g_lsInitHook = HookLoading("CLoadingScreen::Init", "_ZN14CLoadingScreen4InitEbb", (void*)&HookOf_LS_Init, (void**)&LS_Init);
-        if(g_lsInitHook)                                    // without Init (main thread) nothing can be prepared safely: the stock loading screen stays
+        // 1.3.1: Init is kept for builds that call it; on 2.10 arm64 only DoPCScreenChange / DisplayPCScreen start a loading screen
+        g_lsInitHook   = HookLoading("CLoadingScreen::Init", "_ZN14CLoadingScreen4InitEbb", (void*)&HookOf_LS_Init, (void**)&LS_Init);
+        g_lsChangeHook = HookLoading("CLoadingScreen::DoPCScreenChange", "_ZN14CLoadingScreen16DoPCScreenChangeEjj", (void*)&HookOf_LS_DoPCScreenChange, (void**)&LS_DoPCScreenChange);
+        g_lsDispHook   = HookLoading("CLoadingScreen::DisplayPCScreen", "_ZN14CLoadingScreen15DisplayPCScreenEv", (void*)&HookOf_LS_DisplayPCScreen, (void**)&LS_DisplayPCScreen);
+        g_lsShutHook   = HookAny("CLoadingScreen::Shutdown", "_ZN14CLoadingScreen8ShutdownEb", (void*)&HookOf_LS_Shutdown, (void**)&LS_Shutdown)
+                      || HookLoading("CLoadingScreen::Shutdown", "_ZN14CLoadingScreen8ShutdownEb", (void*)&HookOf_LS_Shutdown, (void**)&LS_Shutdown);
+        g_lsBeginHook  = g_lsInitHook || g_lsChangeHook || g_lsDispHook;
+        if(g_lsBeginHook)                                   // without a game thread entry nothing can be prepared safely: the stock loading screen stays
         {
             g_lsHook = HookLoading("CLoadingScreen::RenderSplash", "_ZN14CLoadingScreen12RenderSplashEv", (void*)&HookOf_LS_RenderSplash, (void**)&LS_RenderSplash);
             if(g_lsHook && g_cfgProgressBar)
                 g_lsBarHook = HookLoading("CLoadingScreen::RenderLoadingBar", "_ZN14CLoadingScreen16RenderLoadingBarEv", (void*)&HookOf_LS_RenderLoadingBar, (void**)&LS_RenderLoadingBar);
         }
-        else LOGI("PC loading screen off: CLoadingScreen::Init could not be hooked (pictures must be loaded on the main thread)");
-        LOGI("Loading screen: percent %p legal %p, init hook %d, splash hook %d, bar hook %d", (void*)g_pLsPercent, (void*)g_pLsLegal, (int)g_lsInitHook, (int)g_lsHook, (int)g_lsBarHook);
+        else LOGI("PC loading screen off: no loading screen start (Init / DoPCScreenChange / DisplayPCScreen) could be hooked");
+        LOGI("Loading screen: percent %p legal %p, init %d, change %d, display %d, shutdown %d, splash %d, bar %d", (void*)g_pLsPercent, (void*)g_pLsLegal, (int)g_lsInitHook, (int)g_lsChangeHook, (int)g_lsDispHook, (int)g_lsShutHook, (int)g_lsHook, (int)g_lsBarHook);
     }
     else LOGI("PC loading screen switched off (LoadingScreen=0)");
 }

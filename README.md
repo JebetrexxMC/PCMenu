@@ -21,6 +21,21 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.1
+
+- Fixed: the PC loading screen never showed on the 64-bit game (2.10), with or without other mods. Reverse engineered from
+  the 2.10 arm64 `libGTASA.so`: `CLoadingScreen::Init` is never called by the game (it has no PLT slot and no caller; it is
+  inlined away) and `RenderSplash` loads the stock splashes by itself. PCMenu prepared its pictures only in its `Init` hook,
+  so nothing was ever prepared and the stock screen stayed. The pictures are now prepared at the start of
+  `CLoadingScreen::DoPCScreenChange` / `CLoadingScreen::DisplayPCScreen` (where 2.10 really starts and draws every loading
+  frame, on the game thread, before the game's camera update), and `CLoadingScreen::Shutdown` marks the end so the next
+  loading screen gets fresh pictures. `Init` is still hooked for builds that call it.
+- The very first loading screen (game start, before any menu frame) also loads the PC fonts, so its tip and loading text show.
+- Mod compatibility (checked against JPatch, CheatMenu, ZyZModLoader, AdjustableEditor, SimcadeCam, UnifiedButtonTweaks and
+  others in a 33-mod 64-bit set): none of them patches `RenderSplash`, `RenderLoadingBar`, `DisplayPCScreen` or
+  `DoPCScreenChange`. JPatch `MaxLoadingScreens` only changes `LoadSplashes` (the stock pictures), ZyZModLoader calls
+  `DisplayPCScreen` while it loads mod files (that now shows the PC loading screen too).
+
 ## New in 1.3.0
 
 - Arabic harakat (fatha, damma, kasra, sukun, shadda, tanween and the dagger alef) are drawn over or under their
