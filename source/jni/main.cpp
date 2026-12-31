@@ -42,9 +42,9 @@
 #define LOGE(...) logger->Error(__VA_ARGS__)
 
 #ifdef PCMENU_TRANSPARENT
-MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.3.6, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.3.7, PCMenu)
 #else
-MYMOD(net.gtasa.pcmenu, PC Menu, 1.3.6, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu, 1.3.7, PCMenu)
 #endif
 NEEDGAME(com.rockstargames.gtasa)
 
@@ -1734,6 +1734,7 @@ static bool MpAvailable() { MPMultiplayerApi* a = MpApi(); return a && a->Availa
 // (MP draws its menu in the game's menu pass and hides the stock one). The pause menu and Options stay PCMenu's.
 static bool MpNeonMenuUp() { MPMultiplayerApi* a = MpApi(); return a && a->version >= 3 && a->NeonMenu && a->NeonMenu() != 0; }
 
+#include "pclegend.h"                // 1.3.7: the PC map legend (double tap)
 static void ActivateMain(int idx)
 {
     if(idx < 0 || idx >= (int)g_entries.size()) return;
@@ -1755,7 +1756,7 @@ static void ActivateMain(int idx)
         SndPlay(g_sndSelect); LOGI("MULTIPLAYER -> MP mod"); MpApi()->Multiplayer(); return;
     }
     SndPlay(g_sndSelect);
-    if(e.kind == K_MAP) { g_view = VIEW_MAP; g_mapPass = false; SetMapMode(g_mmForInert, 1); NoteGangTerritory(); return; }   // the stock map becomes visible and scrollable at once
+    if(e.kind == K_MAP) { g_view = VIEW_MAP; g_mapPass = false; LegendReset(); SetMapMode(g_mmForInert, 1); NoteGangTerritory(); return; }   // the stock map becomes visible and scrollable at once
     if(e.kind == K_MODS) { OpenView(VIEW_MODS); return; }
     const StockItem* it = FindStock(e.key);
     VoidFn cb = it ? it->cb : e.fallback;
@@ -2064,7 +2065,7 @@ static void LeaveMap(bool sound)    // 1.3.5: the PC map BACK (the stock Back bu
 {
     if(sound) SndPlay(g_sndBack);
     SetMapMode(g_mmForInert, 0);
-    g_view = VIEW_MAIN; g_sel = MapEntryIdx(); g_prevDown = false; g_pressRow = -1; g_mapPass = false;
+    g_view = VIEW_MAIN; g_sel = MapEntryIdx(); g_prevDown = false; g_pressRow = -1; g_mapPass = false; LegendReset();
     LOGI("Map left through the PC BACK: PC main view is back");
 }
 static void HandleRootTouch(const Touch& t)
@@ -2078,6 +2079,7 @@ static void HandleRootTouch(const Touch& t)
         if(down && !g_prevDown) { g_pressX = x; g_pressY = y; g_pressRow = (!g_mapPass && InMapBack(x, y)) ? -2 : -1; if(g_pressRow == -2) g_sel = -2; }
         else if(!down && g_prevDown)
         {
+            LegendFingerUp(x, y, TapMovedAway(x, y));   // 1.3.7: double tap = map legend
             if(g_pressRow == -2 && InMapBack(x, y)) LeaveMap(true);
             else if(g_sel == -2) g_sel = MapEntryIdx();
             g_pressRow = -1;
@@ -2298,6 +2300,8 @@ static void DrawMapView()
         FillRect(x0, y0, x1, y0 + e, edge); FillRect(x0, y1 - e, x1, y1, edge); FillRect(x0, y0, x0 + e, y1, edge); FillRect(x1 - e, y0, x1, y1, edge);
     }
 
+    DrawMapLegend();                                             // 1.3.7: the PC legend (double tap), over the map, under the texts
+
     const Theme& th = TH_BLUE;
     float bs = (0.023f * L.H) / (float)g_bank.capH;              // BACK: cap 2.3% of the screen height, bottom left (PC: x 9%, baseline 95%)
     std::string back = Tr("BACK");
@@ -2306,12 +2310,14 @@ static void DrawMapView()
     Col bc = (g_sel == -2) ? COL_WHITE : th.sel;
     DrawText(g_bank, back, bx, 0.95f * L.H, bs, L.track, bc);
 
-    static const char* kHelp[] = { "DRAG - SCROLL", "PINCH - ZOOM", "TAP - TARGET", "BACK KEY - BACK" };
-    float hs = (0.0135f * L.H) / (float)g_bank.capH, step = 0.0235f * L.H, top = 0.897f * L.H;
+    static const char* kHelp[] = { "DRAG - SCROLL", "PINCH - ZOOM", "TAP - TARGET", "DOUBLE TAP - LEGEND", "BACK KEY - BACK" };
+    static const char* kHelpNoLeg[] = { "DRAG - SCROLL", "PINCH - ZOOM", "TAP - TARGET", "BACK KEY - BACK" };
+    int nh = g_cfgMapLegend ? 5 : 4;
+    float hs = (0.0135f * L.H) / (float)g_bank.capH, step = (nh == 5 ? 0.0205f : 0.0235f) * L.H, top = (nh == 5 ? 0.888f : 0.897f) * L.H;
     const Col white = { 252, 254, 252, 255 };
-    for(int i = 0; i < 4; ++i)
+    for(int i = 0; i < nh; ++i)
     {
-        std::string t = Tr(kHelp[i]);
+        std::string t = Tr(nh == 5 ? kHelp[i] : kHelpNoLeg[i]);
         float w = g_bank.Width(t, hs, L.track * 0.6f);
         float lx = IsRTL() ? 0.048f * L.W : 0.952f * L.W - w;
         DrawText(g_bank, t, lx, top + step * (float)i + g_bank.capH * hs, hs, L.track * 0.6f, white);
@@ -2615,6 +2621,7 @@ DECL_HOOKv(MobileMenu_Render, void* self)
     FlagGuard inRender(g_inRender);
     { static bool once = false; if(!once) { once = true; LOGI("MobileMenu::Render hook is running"); } }
     if(!g_resTried) LoadResources();
+    LegendFrameBegin();                            // 1.3.7: the stock legend entries of the last frame
     void* top = NULL;
     int kind = EvalTakeover(self, &top);
     g_kind = kind; if(kind != SK_NONE) g_liveMs = NowMs();
@@ -2726,7 +2733,7 @@ DECL_HOOKv(MobileMenu_Update, void* self)
         ComputeLayout();
         ReadTouch(touch);                          // real finger state, before the stock menu is blinded
         if(PcMapOn())                              // 1.3.5: a new finger reaches the stock map only when it goes down inside the frame
-            if(touch.down && !g_prevDown) g_mapPass = InMapFrame((float)touch.x, (float)touch.y);   // (g_prevDown: last frame's finger, kept by HandleRootTouch)
+            if(touch.down && !g_prevDown) { g_mapPass = InMapFrame((float)touch.x, (float)touch.y); LegendFingerDown((float)touch.x, (float)touch.y); }   // (g_prevDown: last frame's finger, kept by HandleRootTouch; 1.3.7: the 2nd tap of a double tap stays ours)
         MaskPointers();
     }
     EnforceMapMode(self, kind);
@@ -2810,7 +2817,7 @@ extern "C" void OnModLoad()
     std::string data = aml->GetAndroidDataPath();             // .../Android/data/<pkg>/files/
     if(data.empty()) { LOGE("AML returned no data path."); return; }
     if(data.back() != '/') data += '/';
-    LOGI("PCMenu 1.3.4%s (%s) starting; data dir %s", kTransparentBuild ? " Transparent" : "", BYBIT("32-bit", "64-bit"), data.c_str());
+    LOGI("PCMenu 1.3.7%s (%s) starting; data dir %s", kTransparentBuild ? " Transparent" : "", BYBIT("32-bit", "64-bit"), data.c_str());
     // 1.2.3: everything lives in files/TYFMC/PCMenu/ and the settings in files/TYFMC/TYFMC.PCMENU.ini (like the other
     // TYFMC mods); an old files/PCMenu/ install still works when the new folder is not there
     g_dirPC   = data + "TYFMC/PCMenu/";

@@ -21,6 +21,16 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.7
+
+- PC Map Legend on the PC map screen: double tap inside the map to show it, double tap again to hide it. Like the PC
+  (key L): a dark panel with "Map Legend" and, in two columns, the icon and name of every kind of blip on the map
+  (safe house, race, Pay 'n' Spray, shops, property, player target, player position ...). The names are the game's own
+  texts, so they follow the game's language. The game's own legend strip at the bottom left of the map is no longer
+  drawn under the PC map (it moved into the panel). The second tap of a double tap does not reach the map, so it sets no
+  target; dragging and pinching work as before. The help at the bottom right shows `DOUBLE TAP - LEGEND`.
+- ini: `MapLegend=1` (0 = off, the game's strip stays).
+
 ## New in 1.3.6
 
 - Colour codes in menu texts: `~b~`, `~r~`, `~g~`, `~y~`, `~p~`, `~o~`, `~l~` switch the letter colour, `~w~` / `~s~` go back to the menu

@@ -48,6 +48,7 @@ static void ExtraConfig(const std::string& k, const std::string& v)
     else if(k == "CaptureDivider")     g_cfgTrDiv = std::min(8, std::max(1, i));
     else if(k == "MapTransparency" || k == "SetMapTransparency") g_cfgMapDim = std::min(255, std::max(0, i));
     else if(k == "NoMenuBorderOnMap")  g_cfgMapNoBorder = i != 0;
+    else if(k == "MapLegend")          g_cfgMapLegend = i != 0;
     else if(k == "FullBackground")     g_cfgFullBg = i != 0;
     else if(k == "FullBackgroundDim")  g_cfgFullBgDim = std::min(255, std::max(0, i));
     else if(k == "FontColorMultiplier")
@@ -1109,6 +1110,7 @@ static void InstallFileGuards()
 static void InstallExtras()
 {
     InstallFileGuards();
+    LegendInstall();                                               // 1.3.7: PC map legend
     SET_TO(fnRasterPush,       aml->GetSym(g_hGame, "_Z19RwRasterPushContextP8RwRaster"));
     SET_TO(fnRasterPop,        aml->GetSym(g_hGame, "_Z18RwRasterPopContextv"));
     SET_TO(fnRasterRenderFast, aml->GetSym(g_hGame, "_Z18RwRasterRenderFastP8RwRasterii"));

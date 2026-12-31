@@ -339,6 +339,8 @@ static const DictEntry kDict[] = {
     { "DRAG - SCROLL", "GLISSER - DEFILER", "ZIEHEN - SCROLLEN", "TRASCINA - SCORRI", "ARRASTRAR - DESPLAZAR", "GESER - GULIR", "اسحب - تمرير" },
     { "PINCH - ZOOM", "PINCER - ZOOM", "ZWEI FINGER - ZOOM", "PIZZICA - ZOOM", "PELLIZCAR - ZOOM", "CUBIT - ZOOM", "قرص - تكبير" },
     { "TAP - TARGET", "TOUCHER - CIBLE", "TIPPEN - ZIEL", "TOCCA - OBIETTIVO", "TOCAR - OBJETIVO", "KETUK - TARGET", "انقر - هدف" },
+    { "MAP LEGEND", "LEGENDE DE LA CARTE", "KARTENLEGENDE", "LEGENDA DELLA MAPPA", "LEYENDA DEL MAPA", "LEGENDA PETA", "مفتاح الخريطة" },
+    { "DOUBLE TAP - LEGEND", "DOUBLE TOUCHE - LEGENDE", "DOPPELTIPPEN - LEGENDE", "DOPPIO TOCCO - LEGENDA", "DOBLE TOQUE - LEYENDA", "KETUK DUA KALI - LEGENDA", "نقر مزدوج - مفتاح الخريطة" },
     { "BACK KEY - BACK", "TOUCHE RETOUR - RETOUR", "ZURUCK-TASTE - ZURUCK", "TASTO INDIETRO - INDIETRO", "TECLA ATRAS - ATRAS", "TOMBOL KEMBALI - KEMBALI", "زر الرجوع - رجوع" },
 };
 static const int kDictCount = (int)(sizeof(kDict) / sizeof(kDict[0]));

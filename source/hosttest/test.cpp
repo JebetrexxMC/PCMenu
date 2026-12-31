@@ -757,6 +757,44 @@ int main()
         Reset(); fakeGang = 1; g_toastFrames = 0; Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && g_toastFrames == 0);
         Reset(); fakeGang = 0; g_pGangWars = NULL; g_toastFrames = 0; Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && g_toastFrames == 0);
         g_pGangWars = &fakeGang; fakeGang = 1; Reset();
+
+        // ---- 1.3.7: the PC map legend: double tap shows / hides it, the stock strip is not drawn under the PC map
+        {
+            static void* blipTex[64]; for(int i = 0; i < 64; ++i) blipTex[i] = (void*)(uintptr_t)(500 + i);
+            static uint8_t arrowCol[24] = { 0 }; arrowCol[4 * 1 + 0] = 220; arrowCol[4 * 1 + 1] = 30; arrowCol[4 * 1 + 2] = 40; arrowCol[4 * 1 + 3] = 255;
+            g_pBlipSpr = blipTex; g_pArrowCol = arrowCol; g_pLegList = NULL; g_pLegCount = NULL; g_pTraces = NULL;
+            static int stockLegend = 0; Radar_DrawLegend = [](int, int, int) { ++stockLegend; };
+            Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && !g_legendOn);
+            static const int kinds[] = { 35, 33, 63, 7, 29, 10, 14, 39, 54, 45, 27, 55, 6, 51, 36, 32, 31, 21, 18, 41, 3, -1 };
+            auto stockPass = [&]() { for(int k : kinds) HookOf_Radar_DrawLegend(10, 10, k); };
+            stockLegend = 0; stockPass(); CHECK(stockLegend == 0 && g_legRecN == 22);          // under the PC map: not drawn, kept
+            Frame(false, 0, 0); CHECK(g_legShowN == 22);
+            float mx = L.W * 0.5f, my = L.H * 0.5f;
+            Frame(true, mx, my); CHECK(seenInStock == 2); Frame(false, mx, my);                   // the first tap is the map's (target)
+            Idle(5); stockPass(); Frame(true, mx + 10, my + 5); CHECK(seenInStock == 0); Frame(false, mx + 10, my + 5); CHECK(g_legendOn);   // the second one: ours, legend up
+            stockPass(); opsBuf.clear(); Frame(false, 0, 0);
+            CHECK(opsBuf.find(" 0 0 0 150\n") != std::string::npos && opsBuf.find("S 535 ") != std::string::npos && opsBuf.find("S 503 ") != std::string::npos);   // panel + icons (safe house, player)
+            CHECK(opsBuf.find(" 220 30 40 255\n") != std::string::npos);                         // the destination square / arrow in its colour
+            { stockPass(); Shot("pcmap_legend"); }
+            Idle(40); QuickTap(mx, my); Idle(40); QuickTap(mx, my); CHECK(g_legendOn);              // two slow taps: no toggle
+            Idle(3); QuickTap(mx, my); Idle(3); QuickTap(mx, my); CHECK(!g_legendOn);              // double tap again: hidden
+            Idle(3); Frame(true, mx, my); Frame(true, mx + 120, my); Frame(false, mx + 120, my); Idle(2); Frame(true, mx + 120, my); Frame(false, mx + 120, my); CHECK(!g_legendOn);   // a drag is not a tap
+            Idle(30); QuickTap(L.W * 0.03f, my); Idle(3); QuickTap(L.W * 0.03f, my); CHECK(!g_legendOn);   // outside the frame: nothing
+            Idle(30); QuickTap(mx, my); Idle(3); QuickTap(mx, my); CHECK(g_legendOn);
+            MapBackTap(); CHECK(g_view == VIEW_MAIN && !g_legendOn);                               // leaving the map hides it
+            stockLegend = 0; HookOf_Radar_DrawLegend(1, 1, 3); CHECK(stockLegend == 1);            // not on the PC map: the stock legend draws
+            g_cfgMapLegend = false; Reset(); Tap(L.cx, rootY(2)); stockLegend = 0; HookOf_Radar_DrawLegend(1, 1, 3); CHECK(stockLegend == 1);   // MapLegend=0
+            Idle(30); QuickTap(mx, my); Idle(3); QuickTap(mx, my); CHECK(!g_legendOn);
+            g_cfgMapLegend = true; MapBackTap(); Reset();
+            // the fallbacks: the game's legend list, then the blips themselves
+            g_legShowN = 0; g_legRecN = 0; static int16_t list[4] = { 35, 6, -4 }; static uint16_t cnt = 3; g_pLegList = list; g_pLegCount = &cnt;
+            { int e[LEG_MAX]; CHECK(LegendEntries(e) == 3 && e[2] == -4); }
+            g_pLegList = NULL; g_pLegCount = NULL; static uint8_t tr[175 * 0x30]; memset(tr, 0, sizeof tr);
+            tr[0x30 * 4 + 40] = 36; tr[0x30 * 4 + 41] = 2; tr[0x30 * 4 + 42] = 3; tr[0x30 * 9 + 40] = 36; tr[0x30 * 9 + 41] = 2; tr[0x30 * 9 + 42] = 2; g_pTraces = tr;
+            { int e[LEG_MAX]; CHECK(LegendEntries(e) == 2 && e[0] == 36 && e[1] == 3); }
+            g_pTraces = NULL;
+            CHECK(LegendName(35) == "SAFE HOUSE" || !LegendName(35).empty()); CHECK(LegendName(2).empty() && LegendKey(63) && !strcmp(LegendKey(63), "LG_34"));
+        }
     }
 
     // =================================================================================== R6: v1.1.6 languages
