@@ -220,6 +220,28 @@ alignas(8) static uint8_t fBriefs[20 * 48]; static unsigned short briefTxt[20][8
 static void fInsNum(unsigned short* t, int n1, int, int, int, int, int, unsigned short* o)
 { int i = 0; for(; t[i] && i < 500; ++i) o[i] = t[i]; o[i] = 0; if(n1 >= 0) { char b[16]; snprintf(b, sizeof b, " #%d", n1); for(int k = 0; b[k]; ++k) o[i++] = (unsigned char)b[k]; o[i] = 0; } }
 
+
+/* ---- 1.3.6: a fake SkyGFX Extended (its four item classes at their real offsets inside a fake library image) ---- */
+alignas(16) static uint8_t skgImg[0x7b000];
+alignas(8) static uint8_t skgDisp[256], skgMain[256];
+static void* skgDispItems[4], *skgMainItems[6];
+static int skgSlot = 0, skgSliderVal = 100, skgApplies = 0, skgSaves = 0, skgOpens = 0;
+static unsigned short skgTitleBuf[64];
+static const unsigned short* fSkgTitle(void* item)
+{
+    const char* tag = *(const char**)((char*)item + 8);
+    const char* t = !strcmp(tag, "SKG_OPEN") ? "SkyGFX Settings" : !strcmp(tag, "SKG_SLOT") ? "Config slot" : !strcmp(tag, "SKG_EFC") ? "Effect scale"
+                  : !strcmp(tag, "SKG_CRED") ? "SkyGFX Extended by ZyZz" : !strcmp(tag, "SKG_SVEH") ? "Vehicle" : tag;
+    A2G(t, skgTitleBuf); return skgTitleBuf;
+}
+static void fSkgSlotText(char* b, int n) { snprintf(b, n, "skygfx%d.ini", skgSlot + 1); }
+static void fSkgSlotChange(int d) { int v = skgSlot + d; if(v < 0) v = 0; if(v > 8) v = 8; skgSlot = v; }
+static int  fSkgGet() { return skgSliderVal; }
+static void fSkgSet(int v) { skgSliderVal = v; }
+static void fSkgApply() { ++skgApplies; }
+static void fSkgSave() { ++skgSaves; }
+static void fSkgOpen() { ++skgOpens; Push(skgMain); }
+static uint8_t* MkSkg(uintptr_t vtOff, const char* tag) { uint8_t* p = (uint8_t*)calloc(1, 64); *(uintptr_t*)p = (uintptr_t)skgImg + vtOff; *(const char**)(p + 8) = tag; return p; }
 static bool prevT = false;
 static void Frame(bool down, float x, float y)
 {
@@ -1629,6 +1651,83 @@ int main()
         g_selVtCount = keepCount;
     }
 
+
+    {   // 1.3.6: colour tokens, font colour / border multipliers, full menu picture
+        printf("[1.3.6 colour tokens and font options]\n");
+        float a = g_bank.Width("~B~CAMERAFX", 1.0f, 2.0f), b = g_bank.Width("CAMERAFX", 1.0f, 2.0f);
+        CHECK(fabsf(a - b) < 0.01f);
+        CHECK(StripColorTokens("~r~RED~s~ NORMAL") == "RED NORMAL" && StripColorTokens("A~n~B") == "A B" && StripColorTokens("50~ OFF") == "50~ OFF");
+        int per = 0; { drawSprites = 0; DrawText(g_bank, "A", 10, 100, 1.0f, 0, COL_WHITE); per = drawSprites; }      // (1 or 2 with the synthetic bold)
+        opsBuf.clear(); drawSprites = 0; DrawText(g_bank, "~r~AB~s~C", 10, 100, 1.0f, 0, Col{ 1, 2, 3, 255 });
+        CHECK(per >= 1 && drawSprites == 3 * per);
+        CHECK(opsBuf.find(" 200 40 40 255\n") != std::string::npos && opsBuf.find(" 1 2 3 255\n") != std::string::npos);
+        std::string f = Fit(g_bank, "~B~CAMERAFX SETTINGS LONG NAME", 1.0f, 2.0f, g_bank.Width("CAMERA", 1.0f, 2.0f));
+        CHECK(f.find("~B~") == 0 && f.find("~B~CAM") == 0 && StripColorTokens(f).find('~') == std::string::npos);
+        { std::string g = Fit(g_bank, "~B~CAMERAFX", 1.0f, 2.0f, g_bank.Width("...", 1.0f, 2.0f) + 1.0f); size_t n = 0; for(char c : g) if(c == '~') ++n; CHECK(n % 2 == 0); }
+        ExtraConfig("FontColorMultiplier", "0.5"); CHECK(g_fontMul[0] == 0.5f && g_fontMul[2] == 0.5f);
+        opsBuf.clear(); drawSprites = 0; DrawText(g_bank, "A", 10, 100, 1.0f, 0, Col{ 200, 100, 50, 255 }); CHECK(opsBuf.find(" 100 50 25 255\n") != std::string::npos);
+        ExtraConfig("FontColorMultiplier", "1.0,2.0,1"); CHECK(g_fontMul[1] == 2.0f);
+        opsBuf.clear(); DrawText(g_bank, "A", 10, 100, 1.0f, 0, Col{ 200, 200, 50, 255 }); CHECK(opsBuf.find(" 200 255 50 255\n") != std::string::npos);
+        ExtraConfig("FontColorMultiplier", "1");
+        ExtraConfig("FontBorder", "1.5"); ExtraConfig("FontBorderColor", "10,20,30,128"); CHECK(g_fontBorder == 1.5f && g_fontBorderCol.g == 20 && g_fontBorderCol.a == 128);
+        opsBuf.clear(); drawSprites = 0; DrawText(g_bank, "AB", 10, 100, 1.0f, 0, COL_WHITE); CHECK(drawSprites == 18 * per && opsBuf.find(" 10 20 30 128\n") != std::string::npos);
+        ExtraConfig("FontBorder", "0"); opsBuf.clear(); drawSprites = 0; DrawText(g_bank, "AB", 10, 100, 1.0f, 0, COL_WHITE); CHECK(drawSprites == 2 * per);
+        ExtraConfig("FullBackground", "1"); ExtraConfig("FullBackgroundDim", "90"); CHECK(g_cfgFullBg && g_cfgFullBgDim == 90);
+        ComputeLayout(); opsBuf.clear(); DrawBackdrop("Pause Menu", TH_BLUE, g_texBack, BD_WIDE);
+        { char want[64]; snprintf(want, sizeof want, "S 4 0 0 %g 0", L.W); CHECK(opsBuf.find(want) != std::string::npos); CHECK(opsBuf.find(" 0 0 0 90\n") != std::string::npos); }
+        if(getenv("PCM_SHOTS")) { depth = 0; pending = NULL; Sync(); PushNow(rootScr); Idle(3); Shot("full_background"); }
+        ExtraConfig("FullBackground", "0");
+        ExtraConfig("MenuBlur", "2.5"); CHECK(g_cfgTrBlurAmt == 2.5f && g_cfgTrBlur); ExtraConfig("MenuBlur", "0"); CHECK(!g_cfgTrBlur); ExtraConfig("MenuBlur", "4");
+        ExtraConfig("MenuTransparency", "90"); CHECK(g_cfgTrDim == 90); ExtraConfig("MenuTransparency", "150");
+        ExtraConfig("MapTransparency", "120"); CHECK(g_cfgMapDim == 120); ExtraConfig("MapTransparency", "255");
+        ExtraConfig("NoMenuBorderOnMap", "1"); CHECK(g_cfgMapNoBorder); ExtraConfig("NoMenuBorderOnMap", "0");
+        ExtraConfig("CaptureDivider", "3"); CHECK(g_cfgTrDiv == 3); ExtraConfig("CaptureDivider", "4");
+    }
+
+    {   // 1.3.6: SkyGFX Extended rows (Options -> Display -> SkyGFX Settings) and its own page
+        printf("[1.3.6 SkyGFX Extended settings]\n");
+        void** vts[4]; uintptr_t offs[4] = { SKG_VT_LABEL, SKG_VT_OPTION, SKG_VT_SLIDER, SKG_VT_BUTTON };
+        for(int i = 0; i < 4; ++i) { vts[i] = (void**)(skgImg + offs[i]); for(int k = 0; k < 10; ++k) vts[i][k] = (void*)0x1000; vts[i][5] = (void*)fSkgTitle; }
+        CHECK(SkgKind((uintptr_t)skgImg + SKG_VT_OPTION) == -1);              // not identified yet (dladdr finds the test binary, whose layout differs)
+        g_skgBase = (uintptr_t)skgImg; g_skgApply = fSkgApply; g_skgSave = fSkgSave;
+        CHECK(SkgVerify((uintptr_t)skgImg) == false);                        // (GetTitle is not at base + 0x54a88 here: a real check would refuse it)
+        uint8_t* bOpen = MkSkg(SKG_VT_BUTTON, "SKG_OPEN"); *(void**)(bOpen + 0x10) = (void*)fSkgOpen;
+        skgDispItems[0] = MkSetting("FED_SUB", 2); skgDispItems[1] = bOpen; skgDispItems[2] = MkAction("FET_DEF", [](void*, int) {}, 0);
+        SetupPage(skgDisp, skgDispItems, 3);
+        uint8_t* lab = MkSkg(SKG_VT_LABEL, "SKG_CRED");
+        uint8_t* opt = MkSkg(SKG_VT_OPTION, "SKG_SLOT"); *(void**)(opt + 0x10) = (void*)fSkgSlotText; *(void**)(opt + 0x18) = (void*)fSkgSlotChange; opt[0x20] = 1;
+        uint8_t* sld = MkSkg(SKG_VT_SLIDER, "SKG_EFC"); *(void**)(sld + 0x10) = (void*)fSkgGet; *(void**)(sld + 0x18) = (void*)fSkgSet; *(int*)(sld + 0x20) = 25; *(int*)(sld + 0x24) = 300;
+        uint8_t* sub = MkSkg(SKG_VT_BUTTON, "SKG_SVEH"); *(void**)(sub + 0x10) = (void*)fSkgOpen;
+        skgMainItems[0] = lab; skgMainItems[1] = opt; skgMainItems[2] = sld; skgMainItems[3] = sub;
+        SetupPage(skgMain, skgMainItems, 4);
+        depth = 0; pending = NULL; menuClosed = false; Sync(); PushNow(rootScr); PushNow(optScr); PushNow(skgDisp); g_pageTitle = "Display"; Idle(4); ComputeLayout();
+        CHECK(g_kind == SK_PAGE && g_pageRows.size() == 3);
+        CHECK(g_pageRows.size() == 3 && g_pageRows[1].kind == PK_SKG_BUTTON && g_pageRows[1].label == "SKYGFX SETTINGS");
+        Tap(L.pLabelX + 20, PageRowCY(1)); Idle(TRANS_FRAMES + 4);
+        CHECK(skgOpens == 1 && depth == 4 && g_activeTop == skgMain);
+        CHECK(g_pageTitle == "SkyGFX Settings");
+        CHECK(g_pageRows.size() == 4);
+        if(g_pageRows.size() == 4)
+        {
+            CHECK(g_pageRows[0].kind == PK_SKG_LABEL && g_pageRows[1].kind == PK_SKG_OPTION && g_pageRows[2].kind == PK_SKG_SLIDER && g_pageRows[3].kind == PK_SKG_BUTTON);
+            CHECK(g_pageRows[1].label == "CONFIG SLOT" && g_pageRows[2].label == "EFFECT SCALE");
+            opsBuf.clear(); Idle(1);
+            Tap(L.pLabelX + 20, PageRowCY(1)); CHECK(skgSlot == 1 && skgApplies == 1 && skgSaves == 1);
+            CHECK(Upper(SkgOptionText(opt)) == "SKYGFX2.INI");
+            skgSlot = 8; Tap(L.pLabelX + 20, PageRowCY(1)); CHECK(skgSlot == 0);      // the end of the list wraps round
+            Tap(L.pLabelX + 20, PageRowCY(0)); CHECK(skgSlot == 0 && depth == 4);     // the credits line does nothing
+            float bx = IsRTL() ? L.W - L.pValueR - 6 : L.pValueR + 6;                  // right end of the bar = max
+            Frame(true, bx, PageRowCY(2)); Frame(true, bx, PageRowCY(2)); Frame(false, bx, PageRowCY(2)); Idle(2);
+            CHECK(skgSliderVal == 300 && sld[0x35] == 1);
+            g_sel = 2; PageAdjust(-1); CHECK(skgSliderVal < 300 && skgSliderVal >= 280);
+            g_sel = 1; PageAdjust(1); CHECK(skgSlot == 1);
+            Shot("skygfx_page");
+        }
+        int bc = backCalls; DoBack(false); Idle(TRANS_FRAMES + 4);
+        CHECK(backCalls == bc + 1 && g_activeTop == skgDisp && g_pageTitle == "Display");
+        g_skgBase = 0; g_skgApply = NULL; g_skgSave = NULL;
+        depth = 0; pending = NULL; Sync(); PushNow(rootScr); Idle(10);
+    }
     {   // 1.3.3: a gta.dat file that cannot be opened (handle 0) is read as empty, never passed on to the game
         printf("[missing data file guard]\n");
         static int realLL = 0, realCF = 0;

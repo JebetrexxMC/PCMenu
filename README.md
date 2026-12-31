@@ -21,6 +21,19 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.6
+
+- Colour codes in menu texts: `~b~`, `~r~`, `~g~`, `~y~`, `~p~`, `~o~`, `~l~` switch the letter colour, `~w~` / `~s~` go back to the menu
+  colour, `~h~` brightens. The codes are no longer shown as text (for example `~B~` in front of a mod's name in Mods settings).
+- SkyGFX Extended (ZyZz, `libSkyGfxExtended.so`, 64-bit): its **SkyGFX Settings** row shows in Options > Display when the mod is in `mods/`,
+  and its pages (config slot, on/off options, sliders, sub pages) open as PC pages. Changes are applied and saved by the mod itself.
+  Without the mod nothing changes. An unknown build of the mod is logged and left out instead of being guessed at.
+- Full Menu Background Image: `FullBackground=1` makes the menu picture fill the screen (`FullBackgroundDim` keeps the text readable).
+- Transparent menu (T build), reworked after Transparent Menu V5: the game frame is kept small (`CaptureDivider=4`), copied every 8th
+  frame and blurred in 4 passes instead of 12, which removes most of the lag. New options `MenuTransparency`, `MenuBlur`,
+  `MapTransparency`, `NoMenuBorderOnMap` (the V5 names `SetMenuTransparency` / `SetMenuBlur` / `SetMapTransparency` work too).
+- Menu font options: `FontColorMultiplier=R,G,B`, `FontBorder` (outline thickness) and `FontBorderColor=R,G,B,A`.
+
 ## New in 1.3.5
 
 - MAP (pause menu) is the PC map screen now: the map sits in a grey frame on black, BACK bottom left (light blue, like the PC), and the controls bottom right (DRAG - SCROLL, PINCH - ZOOM, TAP - TARGET, BACK KEY - BACK), measured on the PC screenshot `av5KUCQ.png`. The map itself is still the game's own map (scrolling, zoom, target and blips work as before). Only a finger that goes down inside the frame reaches the map, so the stock map buttons under the black border can no longer fire; tap BACK (or the Android back key) to return to the pause menu with MAP selected. `PCMap=0` in the ini brings back the plain stock map.

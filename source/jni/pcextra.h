@@ -17,8 +17,10 @@ static bool  g_cfgController   = true;    // Controller=1: gamepad / keyboard dr
 static bool  g_cfgInlineHook   = false;   // InlineHookFallback=1: hook the function body when no PLT slot is found
 static bool  g_cfgTransparent  = true;    // Transparent=1 (only in the T build): the paused game shows through the menu
 static bool  g_cfgTrBlur       = true;    // TransparentBlur=1
-static int   g_cfgTrDim        = 150;     // TransparentDim=0..255: darkening over the game frame
-static int   g_cfgTrInterval   = 2;       // CaptureInterval=N: capture every N-th game frame
+static int   g_cfgTrDim        = 150;     // MenuTransparency / TransparentDim=0..255: darkening over the game frame (Transparent Menu V5 names)
+static int   g_cfgTrInterval   = 8;       // CaptureInterval=N: capture every N-th game frame (1.3.6: 8, was 2)
+static float g_cfgTrBlurAmt    = 4.0f;    // MenuBlur=0..10 (1.3.6): blur strength, 0 = sharp
+static int   g_cfgTrDiv        = 4;       // CaptureDivider=1..8 (1.3.6): the game frame is kept at 1/N size (cheap, and blurred by itself)
 static bool  g_cfgTrFlip       = false;   // TransparentFlipY=1 if the frame appears upside down on a device
 static bool  g_cfgFileGuard    = true;    // FileGuard=1 (1.3.3): a data file gta.dat lists but that is missing is read as empty instead of crashing
 static bool  g_cfgLoadScreen   = true;    // LoadingScreen=1: PC style loading screen
@@ -40,8 +42,26 @@ static void ExtraConfig(const std::string& k, const std::string& v)
     else if(k == "InlineHookFallback") g_cfgInlineHook = i != 0;
     else if(k == "Transparent")        g_cfgTransparent = i != 0;
     else if(k == "TransparentBlur")    g_cfgTrBlur = i != 0;
-    else if(k == "TransparentDim")     g_cfgTrDim = std::min(255, std::max(0, i));
-    else if(k == "CaptureInterval")    g_cfgTrInterval = std::min(30, std::max(1, i));
+    else if(k == "TransparentDim" || k == "MenuTransparency" || k == "SetMenuTransparency") g_cfgTrDim = std::min(255, std::max(0, i));
+    else if(k == "CaptureInterval")    g_cfgTrInterval = std::min(60, std::max(1, i));
+    else if(k == "MenuBlur" || k == "SetMenuBlur") { float f = (float)atof(v.c_str()); g_cfgTrBlurAmt = std::min(10.0f, std::max(0.0f, f)); g_cfgTrBlur = g_cfgTrBlurAmt > 0.0f; }
+    else if(k == "CaptureDivider")     g_cfgTrDiv = std::min(8, std::max(1, i));
+    else if(k == "MapTransparency" || k == "SetMapTransparency") g_cfgMapDim = std::min(255, std::max(0, i));
+    else if(k == "NoMenuBorderOnMap")  g_cfgMapNoBorder = i != 0;
+    else if(k == "FullBackground")     g_cfgFullBg = i != 0;
+    else if(k == "FullBackgroundDim")  g_cfgFullBgDim = std::min(255, std::max(0, i));
+    else if(k == "FontColorMultiplier")
+    {
+        float m[3] = { 1, 1, 1 }; int n = sscanf(v.c_str(), " %f , %f , %f", &m[0], &m[1], &m[2]);
+        if(n == 1) m[1] = m[2] = m[0];
+        if(n == 1 || n == 3) for(int c = 0; c < 3; ++c) g_fontMul[c] = std::min(4.0f, std::max(0.0f, m[c]));
+    }
+    else if(k == "FontBorder")         g_fontBorder = std::min(5.0f, std::max(0.0f, (float)atof(v.c_str())));
+    else if(k == "FontBorderColor")
+    {
+        int c[4] = { 0, 0, 0, 255 }; int n = sscanf(v.c_str(), " %d , %d , %d , %d", &c[0], &c[1], &c[2], &c[3]);
+        if(n >= 3) g_fontBorderCol = Col{ (uint8_t)std::min(255, std::max(0, c[0])), (uint8_t)std::min(255, std::max(0, c[1])), (uint8_t)std::min(255, std::max(0, c[2])), (uint8_t)std::min(255, std::max(0, c[3])) };
+    }
     else if(k == "TransparentFlipY")   g_cfgTrFlip = i != 0;
     else if(k == "FileGuard")          g_cfgFileGuard = i != 0;
     else if(k == "LoadingScreen")      g_cfgLoadScreen = i != 0;
@@ -151,6 +171,8 @@ static bool HookLoading(const char* what, const char* sym, void* hook, void** or
 static void* (*fnRasterPush)(void*) = NULL;
 static void* (*fnRasterPop)() = NULL;
 static void* (*fnRasterRenderFast)(void*, int, int) = NULL;
+struct RwRectI { int x, y, w, h; };
+static void* (*fnRasterRenderScaled)(void*, RwRectI*) = NULL;   // 1.3.6: the game frame straight into a small texture
 static void* (*fnCurCamera)() = NULL;
 static int   (*fnTexDestroy)(void*) = NULL;
 static void** g_pScene = NULL;                  // GlobalScene { RpWorld* world; RwCamera* camera; }
@@ -187,12 +209,19 @@ static void* CurrentFrameBuffer()
     if(cam) SafeCopy((uint8_t*)cam + RWCAM_FRAMEBUFFER, &fb, sizeof(fb));
     return fb;
 }
+static bool g_capNoScale = false;           // RwRasterRenderScaled refused: full size copies (as before 1.3.6)
+static void CapTexLinear(void* tex)          // RwTexture::filterAddressing: linear filtering, clamped, so the small frame is drawn smooth
+{
+    uint8_t* fa = (uint8_t*)tex + 4 * sizeof(void*) + 64; uint32_t v = 0;
+    if(!SafeCopy(fa, &v, sizeof(v)) || (v & 0xff) > 6) return;
+    v = (v & ~0xFFFFu) | 0x02u | (3u << 8) | (3u << 12); *(volatile uint32_t*)fa = v;
+}
 static void CaptureFrame()
 {
     if(!kTransparentBuild || !g_cfgTransparent || g_capFailed || !fnRasterPush || !fnRasterPop || !fnRasterRenderFast) return;
     int64_t now = NowMs();
     if(now - g_liveMs < 300) return;                       // a menu is (or was just) on screen: keep the last clean game frame
-    if(++g_capFrame % g_cfgTrInterval) return;
+    if(++g_capFrame % g_cfgTrInterval && g_capValid) return;   // (the very first frame is taken at once)
     void* fb = CurrentFrameBuffer(); int w, h;
     if(!RasterSize(fb, w, h)) return;
     if(g_pRsGlobal)                                        // sanity: the frame buffer is the screen, not some render target
@@ -200,19 +229,26 @@ static void CaptureFrame()
         int sw = 0, sh = 0; SafeCopy((uint8_t*)g_pRsGlobal + OFF_RS_WIDTH, &sw, 4); SafeCopy((uint8_t*)g_pRsGlobal + OFF_RS_HEIGHT, &sh, 4);
         if(sw > 0 && sh > 0 && (w < sw / 4 || h < sh / 4)) return;
     }
-    if(!g_capRaster || w != g_capW || h != g_capH)
+    bool scaled = fnRasterRenderScaled && g_cfgTrDiv > 1 && !g_capNoScale;
+    int cw = scaled ? std::max(32, w / g_cfgTrDiv) : w, ch = scaled ? std::max(32, h / g_cfgTrDiv) : h;
+    if(!g_capRaster || cw != g_capW || ch != g_capH)
     {
         if(g_capTex && fnTexDestroy) fnTexDestroy(g_capTex);
         g_capTex = NULL; g_capRaster = NULL; g_capValid = false;
-        g_capRaster = fnRasterCreate(w, h, 0, 0x05 /*rwRASTERTYPECAMERATEXTURE*/);
+        g_capRaster = fnRasterCreate(cw, ch, 0, 0x05 /*rwRASTERTYPECAMERATEXTURE*/);
         g_capTex = g_capRaster ? fnTexCreate(g_capRaster) : NULL;
-        if(!g_capTex) { g_capFailed = true; LOGE("Transparent menu: cannot create a %dx%d capture texture: the menu stays opaque", w, h); return; }
-        g_capW = w; g_capH = h;
-        LOGI("Transparent menu: capture texture %dx%d created", w, h);
+        if(!g_capTex) { g_capFailed = true; LOGE("Transparent menu: cannot create a %dx%d capture texture: the menu stays opaque", cw, ch); return; }
+        CapTexLinear(g_capTex);
+        g_capW = cw; g_capH = ch;
+        LOGI("Transparent menu: capture texture %dx%d created (screen %dx%d, every %d frames)", cw, ch, w, h, g_cfgTrInterval);
     }
-    fnRasterPush(g_capRaster);
-    fnRasterRenderFast(fb, 0, 0);
+    if(!fnRasterPush(g_capRaster)) return;
+    void* ok;
+    if(scaled) { RwRectI r = { 0, 0, cw, ch }; ok = fnRasterRenderScaled(fb, &r); }
+    else ok = fnRasterRenderFast(fb, 0, 0);
     fnRasterPop();
+    if(!ok && scaled) { g_capNoScale = true; LOGI("Transparent menu: scaled copy not supported here: full size copies"); return; }
+    if(!ok) return;
     g_capValid = true; g_capMs = now;
 }
 
@@ -229,12 +265,11 @@ static bool TransparentBackdrop()
     float v0 = g_cfgTrFlip ? 1.0f : 0.0f, v1 = g_cfgTrFlip ? 0.0f : 1.0f;
     FillRect(0, 0, L.W, L.H, COL_BLACK);
     DrawTex(g_capTex, 0, 0, L.W, L.H, 0, v0, 1, v1, COL_WHITE);
-    if(g_cfgTrBlur)
-    {   // 12 shifted copies, each blended with a running-average weight = a box / ring blur without shaders
-        static const float ox[12] = { 1, -1, 0, 0, 0.7f, -0.7f, 0.7f, -0.7f, 2, -2, 0, 0 };
-        static const float oy[12] = { 0, 0, 1, -1, 0.7f, 0.7f, -0.7f, -0.7f, 0, 0, 2, -2 };
-        float r = 0.0045f * L.H;
-        for(int i = 0; i < 12; ++i)
+    if(g_cfgTrBlur && g_cfgTrBlurAmt > 0.0f)
+    {   // 1.3.6: 4 shifted copies of the (already small, so already soft) frame with running-average weights, instead of 12 full ones
+        static const float ox[4] = { 0.7071f, -0.7071f, 0.7071f, -0.7071f }, oy[4] = { 0.7071f, 0.7071f, -0.7071f, -0.7071f };
+        float r = 0.0012f * L.H * g_cfgTrBlurAmt;
+        for(int i = 0; i < 4; ++i)
         {
             uint8_t a = (uint8_t)(255.0f / (float)(i + 2));
             float dx = ox[i] * r, dy = oy[i] * r;
@@ -242,6 +277,20 @@ static bool TransparentBackdrop()
         }
     }
     FillRect(0, 0, L.W, L.H, Col{ 0, 0, 0, (uint8_t)g_cfgTrDim });
+    return true;
+}
+static bool TexSize(void* tex, int& w, int& h) { return tex && RasterSize(TexRaster(tex), w, h); }
+static bool MapGameBehind(float x0, float y0, float x1, float y1)   // 1.3.6: MapTransparency < 255: the paused game around the map frame
+{
+    if(g_cfgMapDim >= 255 || !kTransparentBuild || !g_cfgTransparent || !g_capValid || !g_capTex || !InGame()) return false;
+    float v0 = g_cfgTrFlip ? 1.0f : 0.0f, dv = g_cfgTrFlip ? -1.0f : 1.0f;
+    struct R { float a, b, c, d; } rs[4] = { { 0, 0, L.W, y0 }, { 0, y1, L.W, L.H }, { 0, y0, x0, y1 }, { x1, y0, L.W, y1 } };
+    for(int i = 0; i < 4; ++i)
+    {
+        const R& r = rs[i]; if(r.c <= r.a || r.d <= r.b) continue;
+        DrawTex(g_capTex, r.a, r.b, r.c, r.d, r.a / L.W, v0 + dv * r.b / L.H, r.c / L.W, v0 + dv * r.d / L.H, COL_WHITE);
+        FillRect(r.a, r.b, r.c, r.d, Col{ 0, 0, 0, (uint8_t)g_cfgMapDim });
+    }
     return true;
 }
 static bool TransparentPicture() { return !(kTransparentBuild && g_cfgTransparent && g_capValid && InGame()); }   // the page pictures stay off over the game frame
@@ -325,6 +374,9 @@ static void PageAdjust(int dir)                            // left / right on a 
 {
     if(g_kind != SK_PAGE || g_sel < 0 || g_sel >= (int)g_pageRows.size()) return;
     PRow& r = g_pageRows[g_sel];
+    if(IsRTL() && (r.kind == PK_SKG_OPTION || r.kind == PK_SKG_SLIDER)) dir = -dir;
+    if(r.kind == PK_SKG_OPTION) { if(SkgOptionChange(r.item, dir)) SndPlay(g_sndSelect); return; }      // 1.3.6: SkyGFX Extended rows
+    if(r.kind == PK_SKG_SLIDER) { SkgSlider s; if(SkgSliderRead(r.item, s) && SkgSliderWrite(r.item, s.value + dir * std::max(1, (s.vmax - s.vmin) / 20))) SndPlay(g_sndSelect); return; }
     SView v; if((r.kind != 1 && r.kind != 2) || !ReadSetting(r.setId, v)) return;
     if(IsRTL()) dir = -dir;
     int nv;
@@ -1060,6 +1112,7 @@ static void InstallExtras()
     SET_TO(fnRasterPush,       aml->GetSym(g_hGame, "_Z19RwRasterPushContextP8RwRaster"));
     SET_TO(fnRasterPop,        aml->GetSym(g_hGame, "_Z18RwRasterPopContextv"));
     SET_TO(fnRasterRenderFast, aml->GetSym(g_hGame, "_Z18RwRasterRenderFastP8RwRasterii"));
+    SET_TO(fnRasterRenderScaled, aml->GetSym(g_hGame, "_Z20RwRasterRenderScaledP8RwRasterP6RwRect"));
     SET_TO(fnCurCamera,        aml->GetSym(g_hGame, "_Z25RwCameraGetCurrentCamerav"));
     SET_TO(fnTexDestroy,       aml->GetSym(g_hGame, "_Z16RwTextureDestroyP9RwTexture"));
     g_pScene = (void**)aml->GetSym(g_hGame, "Scene");

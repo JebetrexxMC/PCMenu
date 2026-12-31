@@ -42,9 +42,9 @@
 #define LOGE(...) logger->Error(__VA_ARGS__)
 
 #ifdef PCMENU_TRANSPARENT
-MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.3.5, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu (Transparent), 1.3.6, PCMenu)
 #else
-MYMOD(net.gtasa.pcmenu, PC Menu, 1.3.5, PCMenu)
+MYMOD(net.gtasa.pcmenu, PC Menu, 1.3.6, PCMenu)
 #endif
 NEEDGAME(com.rockstargames.gtasa)
 
@@ -151,6 +151,47 @@ struct StockItem            // one entry of the stock FlowScreen button list (12
 
 struct V2  { float x, y; };
 struct Col { uint8_t r, g, b, a; };
+/* 1.3.6: GTA colour tokens inside texts ("~B~CAMERAFX", "~r~OFF~s~"): never drawn, never counted in the width; ~r~ ~g~ ~b~ ~y~ ~p~ ~o~ ~l~
+   change the colour, ~w~ / ~s~ go back to the row's own colour, ~h~ brightens it, ~n~ is a space, any other ~x~ (~k~ ...) is left out. */
+static size_t ColorTokenEnd(const std::string& s, size_t i)    // s[i] == '~': index after the closing '~', or 0 when it is a plain '~'
+{
+    if(i >= s.size() || s[i] != '~') return 0;
+    size_t e = s.find('~', i + 1);
+    if(e == std::string::npos || e - i > 32 || e == i + 1) return 0;
+    for(size_t k = i + 1; k < e; ++k) { char c = s[k]; if(!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return 0; }
+    return e + 1;
+}
+static bool HasColorTokens(const std::string& s) { for(size_t i = s.find('~'); i != std::string::npos; i = s.find('~', i + 1)) if(ColorTokenEnd(s, i)) return true; return false; }
+static std::string StripColorTokens(const std::string& s)       // tokens out (~n~ becomes a space)
+{
+    if(s.find('~') == std::string::npos) return s;
+    std::string r;
+    for(size_t i = 0; i < s.size();)
+    {
+        size_t e = ColorTokenEnd(s, i);
+        if(e) { if(e == i + 3 && (s[i + 1] == 'n' || s[i + 1] == 'N')) r += ' '; i = e; continue; }
+        r += s[i++];
+    }
+    return r;
+}
+static Col TokenColor(char code, Col base, Col cur)
+{
+    Col c = cur;
+    switch(code | 0x20)
+    {
+        case 'r': c = Col{ 200,  40,  40, 0 }; break;
+        case 'g': c = Col{  80, 160,  70, 0 }; break;
+        case 'b': c = Col{  90, 120, 220, 0 }; break;
+        case 'y': c = Col{ 226, 192,  99, 0 }; break;
+        case 'p': c = Col{ 168, 110, 252, 0 }; break;
+        case 'o': c = Col{ 230, 140,  40, 0 }; break;
+        case 'l': c = Col{  20,  20,  20, 0 }; break;
+        case 'w': case 's': c = base; break;
+        case 'h': c = Col{ (uint8_t)std::min(255, cur.r + 60), (uint8_t)std::min(255, cur.g + 60), (uint8_t)std::min(255, cur.b + 60), 0 }; break;
+        default: return cur;
+    }
+    c.a = base.a; return c;
+}
 
 typedef void (*DrawSpriteFn)(void* tex, V2* verts, V2* uvs, Col* cols);
 typedef void (*DrawQuadFn)(V2* verts, Col* cols);
@@ -299,8 +340,14 @@ static void SaveLanguageSetting()                         // rewrites (or adds) 
     LOGI("Language saved to pcmenu.ini: %s", line.c_str());
 }
 
+static int   g_cfgMapDim       = 255;     // MapTransparency=0..255 (1.3.6): darkening around the PC map frame (255 = black, smaller = the game shows)
+static bool  g_cfgMapNoBorder  = false;   // NoMenuBorderOnMap=1 (1.3.6): no grey frame around the map
+static bool  g_cfgFullBg       = false;   // FullBackground=1 (1.3.6): the menu picture fills the whole screen (Full Menu Background Image)
+static int   g_cfgFullBgDim    = 150;     // FullBackgroundDim=0..255: darkening over that picture, so the texts stay readable
 static void ExtraConfig(const std::string& k, const std::string& v);   // pcextra.h
 static bool TransparentBackdrop();                                       // pcextra.h
+static bool TexSize(void* tex, int& w, int& h);                          // pcextra.h (1.3.6)
+static bool MapGameBehind(float x0, float y0, float x1, float y1);       // pcextra.h (1.3.6)
 static bool TransparentPicture();
 static void LoadResources();
 static std::string OwnerOf(uintptr_t addr);
@@ -430,6 +477,7 @@ struct FontAtlas
     float Width(const std::string& s, float scale, float track) const
     {
         float w = 0;
+        if(s.find('~') != std::string::npos && HasColorTokens(s)) return Width(StripColorTokens(s), scale, track);
         if(hasAr && HasArabic(s))
         {
             std::vector<uint16_t> sh; ArShape(s, sh);
@@ -477,7 +525,7 @@ static void DrawTex(void* tex, float x0, float y0, float x1, float y1, float u0,
     Col cc[4] = { c, c, c, c };
     fnDrawSprite(tex, v, uv, cc);
 }
-static void DrawText(const FontAtlas& f, const std::string& s, float x, float baseline, float scale, float track, Col c)
+static void DrawTextPass(const FontAtlas& f, const std::string& s, float x, float baseline, float scale, float track, Col c, bool mono)
 {
     float pen = x;
     if(f.hasAr && HasArabic(s))                              // Arabic: joined letter forms in visual order (arabic.h), from the companion atlas
@@ -526,8 +574,19 @@ static void DrawText(const FontAtlas& f, const std::string& s, float x, float ba
         }
         return;
     }
+    const Col base = c;
     for(size_t i = 0; i < s.size(); ++i)
     {
+        if(s[i] == '~')
+        {
+            size_t e = ColorTokenEnd(s, i);
+            if(e)
+            {
+                if(e == i + 3 && (s[i + 1] | 0x20) == 'n') pen += f.Get(' ').adv * scale * f.xs + track + f.spaceEx;
+                else if(e == i + 3 && !mono) c = TokenColor(s[i + 1], base, c);
+                i = e - 1; continue;
+            }
+        }
         const Glyph& g = f.Get((unsigned char)s[i]);
         if(g.w > 0 && g.h > 0)
         {
@@ -539,10 +598,39 @@ static void DrawText(const FontAtlas& f, const std::string& s, float x, float ba
         pen += g.adv * scale * f.xs + track + (s[i] == ' ' ? f.spaceEx : 0);
     }
 }
+/* 1.3.6: menu font colour / border multipliers (ini FontColorMultiplier, FontBorder, FontBorderColor) */
+static float g_fontMul[3] = { 1.0f, 1.0f, 1.0f };
+static float g_fontBorder = 0.0f;                  // 0 = no border; 1 = a thin outline (about 6 % of the letter height), 2 = twice as thick ...
+static Col   g_fontBorderCol = { 0, 0, 0, 255 };
+static Col FontMulCol(Col c)
+{
+    if(g_fontMul[0] == 1.0f && g_fontMul[1] == 1.0f && g_fontMul[2] == 1.0f) return c;
+    float v[3] = { c.r * g_fontMul[0], c.g * g_fontMul[1], c.b * g_fontMul[2] };
+    for(int k = 0; k < 3; ++k) v[k] = v[k] < 0 ? 0 : (v[k] > 255 ? 255 : v[k]);
+    return Col{ (uint8_t)(v[0] + 0.5f), (uint8_t)(v[1] + 0.5f), (uint8_t)(v[2] + 0.5f), c.a };
+}
+static void DrawText(const FontAtlas& f, const std::string& s, float x, float baseline, float scale, float track, Col c)
+{
+    if(s.empty()) return;
+    std::string t = (f.hasAr && HasArabic(s)) ? StripColorTokens(s) : s;        // (shaped Arabic lines: tokens are simply left out)
+    if(g_fontBorder > 0.0f && c.a > 0)
+    {
+        float o = g_fontBorder * 0.06f * f.capH * scale; if(o < 0.75f) o = 0.75f; if(o > 0.5f * f.capH * scale) o = 0.5f * f.capH * scale;
+        Col bc = g_fontBorderCol; bc.a = (uint8_t)(bc.a * c.a / 255);
+        static const float d[8][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -0.7071f, -0.7071f }, { 0.7071f, -0.7071f }, { -0.7071f, 0.7071f }, { 0.7071f, 0.7071f } };
+        for(int k = 0; k < 8; ++k) DrawTextPass(f, t, x + d[k][0] * o, baseline + d[k][1] * o, scale, track, bc, true);
+    }
+    DrawTextPass(f, t, x, baseline, scale, track, FontMulCol(c), false);
+}
 static std::string Fit(const FontAtlas& f, std::string s, float scale, float track, float maxW)
 {
     if(f.Width(s, scale, track) <= maxW) return s;
-    while(s.size() > 1 && f.Width(s + "...", scale, track) > maxW) Utf8Pop(s);
+    while(s.size() > 1 && f.Width(s + "...", scale, track) > maxW)
+    {
+        Utf8Pop(s);
+        size_t t = s.rfind('~');                                    // never leave half a colour token at the cut
+        if(t != std::string::npos && !ColorTokenEnd(s, t)) { size_t n = 0; for(size_t k = 0; k < s.size(); ++k) if(s[k] == '~') ++n; if(n % 2) s.erase(t); }
+    }
     return s + "...";
 }
 
@@ -1174,6 +1262,7 @@ static std::string SafeGxt(const unsigned short* w, int maxc = 120)           //
     }
     return s;
 }
+#include "pcskygfx.h"
 static std::string SlotLabel(void* item, uintptr_t vt)        // MenuSelection::GetTitle() = virtual slot 5 -> GXT text of the slot ("BMX", "EMPTY SLOT", ...)
 {
     void* fn = NULL;
@@ -1223,8 +1312,14 @@ static void BuildPageRows(void* top)
             r.setId = id; r.kind = (v.type == 1) ? 2 : 1;
         }
         else if(IsSlotSelVt(vt)) { r.kind = 3; g_slotDirty = true; }
+        else if(int sk = SkgKind(vt); sk >= 0) r.kind = sk;      // 1.3.6: SkyGFX Extended's own rows (its "SkyGFX Settings" button and its pages)
         else { ++skipped; continue; }                    // e.g. the radio station picker: not supported in the PC page
         if(r.kind == 3) r.label = g_inRender ? SlotLabel(it, vt) : std::string();     // titles are filled in by the Render hook
+        else if(r.kind >= PK_SKG_BUTTON && r.kind <= PK_SKG_LABEL)
+        {
+            r.label = SlotLabel(it, vt);                                   // its GetTitle: the mod's own texts (SKG_* keys are not in the game's GXT)
+            if(r.label.empty()) { if(r.kind == PK_SKG_LABEL) continue; char nb[16]; snprintf(nb, sizeof(nb), " %d", (int)g_pageRows.size() + 1); r.label = Upper(Tr("OPTION")) + nb; }
+        }
         else
         {
             bool drawn = true; r.label = Upper(Resolve(key, true, &drawn));
@@ -1840,11 +1935,14 @@ static void UnmaskPointers()
 static void SliderSetFromX(int row, float x)
 {
     if(row < 0 || row >= (int)g_pageRows.size()) return;
-    SView v; if(!ReadSetting(g_pageRows[row].setId, v)) return;
+    SView v;
+    if(g_pageRows[row].kind == PK_SKG_SLIDER) { SkgSlider s; if(!SkgSliderRead(g_pageRows[row].item, s)) return; v.value = s.value; v.vmin = s.vmin; v.vmax = s.vmax; }
+    else if(!ReadSetting(g_pageRows[row].setId, v)) return;
     float barL = IsRTL() ? L.W - L.pValueR : L.pValueR - L.pBarW, barR = barL + L.pBarW;
     float f = (x - barL) / (barR - barL); if(IsRTL()) f = 1.0f - f; f = f < 0 ? 0 : (f > 1 ? 1 : f);
     long nv = (long)v.vmin + (long)floorf(f * (float)((long)v.vmax - (long)v.vmin) + 0.5f);
     if(nv < v.vmin) nv = v.vmin; if(nv > v.vmax) nv = v.vmax;
+    if(g_pageRows[row].kind == PK_SKG_SLIDER) { SkgSliderWrite(g_pageRows[row].item, (int)nv); return; }
     WriteSetting(g_pageRows[row].setId, (int)nv);
 }
 
@@ -1887,6 +1985,19 @@ static void ActivatePageRow(int i)
     if(r.kind == 0 && g_vtLanguage && g_activeVt == g_vtLanguage && g_cfgLang != 0) { g_cfgLang = 0; SaveLanguageSetting(); LOGI("PC menu language: follows the game again"); }
     if(r.kind == 0) { if(MenuPending()) return; SndPlay(g_sndSelect); if(r.act) { LOGI("Page action '%s' (%p, data %d)", r.label.c_str(), (void*)r.act, r.data); r.act(g_activeTop, r.data); } }
     else if(r.kind == 1) { SndPlay(g_sndSelect); CycleToggle(r.setId); }
+    else if(r.kind == PK_SKG_BUTTON)
+    {
+        if(MenuPending()) return;
+        SndPlay(g_sndSelect);
+        SkgRememberTitle(g_activeTop, g_pageTitle);                    // BACK brings this page's title back
+        { uintptr_t vt = 0; void* fn = NULL; std::string raw;                // the mod's own spelling ("SkyGFX Settings") for the title
+          if(SafeCopy(r.item, &vt, sizeof(vt)) && SafeCopy((void*)(vt + 5 * sizeof(void*)), &fn, sizeof(fn)) && fn) raw = LocalizeText(SafeGxt(((const unsigned short* (*)(void*))fn)(r.item)));
+          g_skgPendTitle = SmallWords(TitleCase(StripColorTokens(raw.empty() ? r.label : raw))); }
+        g_pageTitleMode = 0;
+        LOGI("SkyGFX Extended: '%s'", r.label.c_str());
+        SkgOpen(r.item);
+    }
+    else if(r.kind == PK_SKG_OPTION) { SndPlay(g_sndSelect); SkgOptionChange(r.item, IsRTL() ? -1 : 1); }
     else if(r.kind == 3)
     {
         if(MenuPending()) return;
@@ -1917,7 +2028,7 @@ static void HandlePageTouch(const Touch& t)
             if(g_pressRow >= 0)
             {
                 g_sel = g_pressRow;                       // the highlight follows the finger silently: the click comes once, with the tap itself
-                if(g_kind == SK_PAGE && g_pageRows[g_pressRow].kind == 2 && (IsRTL() ? x <= L.W - L.pValueR + L.pBarW + 0.04f * L.W : x >= L.pValueR - L.pBarW - 0.04f * L.W))
+                if(g_kind == SK_PAGE && (g_pageRows[g_pressRow].kind == 2 || g_pageRows[g_pressRow].kind == PK_SKG_SLIDER) && (IsRTL() ? x <= L.W - L.pValueR + L.pBarW + 0.04f * L.W : x >= L.pValueR - L.pBarW - 0.04f * L.W))
                 { g_sliderRow = g_pressRow; SliderSetFromX(g_sliderRow, x); }
             }
         }
@@ -2047,7 +2158,19 @@ static void DrawCursor(float textLeft, float textW, float rowCenterY)      // th
 static void DrawBackdrop(const char* title, const Theme& th, void* bg, int style)
 {
     if(!TransparentBackdrop()) FillRect(0, 0, L.W, L.H, COL_BLACK);
-    if(bg && TransparentPicture())
+    if(bg && TransparentPicture() && g_cfgFullBg)        // 1.3.6 Full Menu Background Image: the picture covers the screen (cropped, never stretched)
+    {
+        int tw = 0, tht = 0; float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+        if(TexSize(bg, tw, tht) && tw > 0 && tht > 0)
+        {
+            float ta = (float)tw / (float)tht, sa = L.W / L.H;
+            if(ta > sa) { float k = sa / ta; u0 = 1.0f - k; }                 // wider than the screen: keep its right side (where the PC art is)
+            else if(ta < sa) { float k = ta / sa; v0 = 0.5f * (1.0f - k); v1 = v0 + k; }
+        }
+        DrawTex(bg, 0, 0, L.W, L.H, u0, v0, u1, v1, COL_WHITE);
+        if(g_cfgFullBgDim > 0) FillRect(0, 0, L.W, L.H, Col{ 0, 0, 0, (uint8_t)g_cfgFullBgDim });
+    }
+    else if(bg && TransparentPicture())
     {
         float w, h, y0 = 0.0f;
         if(style == BD_WIDE)     { w = 0.461f * L.W; h = 0.47f * L.H; }
@@ -2159,15 +2282,21 @@ static void DrawMapView()
 {
     float x0, y0, x1, y1; MapFrame(x0, y0, x1, y1);
     float b = 0.0095f * L.H;
-    FillRect(0, 0, L.W, y0, COL_BLACK);                          // black outside the frame (the stock map's own buttons are under it)
-    FillRect(0, y1, L.W, L.H, COL_BLACK);
-    FillRect(0, y0, x0, y1, COL_BLACK);
-    FillRect(x1, y0, L.W, y1, COL_BLACK);
-    const Col edge = { 71, 71, 71, 255 }, frame = { 100, 100, 100, 255 };
-    FillRect(x0, y0, x1, y0 + b, frame); FillRect(x0, y1 - b, x1, y1, frame);
-    FillRect(x0, y0, x0 + b, y1, frame); FillRect(x1 - b, y0, x1, y1, frame);
-    float e = std::max(1.0f, 0.0012f * L.H);
-    FillRect(x0, y0, x1, y0 + e, edge); FillRect(x0, y1 - e, x1, y1, edge); FillRect(x0, y0, x0 + e, y1, edge); FillRect(x1 - e, y0, x1, y1, edge);
+    if(!MapGameBehind(x0, y0, x1, y1))                           // (1.3.6 MapTransparency: the paused game instead of black)
+    {
+        FillRect(0, 0, L.W, y0, COL_BLACK);                      // black outside the frame (the stock map's own buttons are under it)
+        FillRect(0, y1, L.W, L.H, COL_BLACK);
+        FillRect(0, y0, x0, y1, COL_BLACK);
+        FillRect(x1, y0, L.W, y1, COL_BLACK);
+    }
+    if(!g_cfgMapNoBorder)
+    {
+        const Col edge = { 71, 71, 71, 255 }, frame = { 100, 100, 100, 255 };
+        FillRect(x0, y0, x1, y0 + b, frame); FillRect(x0, y1 - b, x1, y1, frame);
+        FillRect(x0, y0, x0 + b, y1, frame); FillRect(x1 - b, y0, x1, y1, frame);
+        float e = std::max(1.0f, 0.0012f * L.H);
+        FillRect(x0, y0, x1, y0 + e, edge); FillRect(x0, y1 - e, x1, y1, edge); FillRect(x0, y0, x0 + e, y1, edge); FillRect(x1 - e, y0, x1, y1, edge);
+    }
 
     const Theme& th = TH_BLUE;
     float bs = (0.023f * L.H) / (float)g_bank.capH;              // BACK: cap 2.3% of the screen height, bottom left (PC: x 9%, baseline 95%)
@@ -2274,7 +2403,8 @@ static void DrawSettingsPage()
         PRow& r = g_pageRows[i];
         bool sel = ((int)i == g_sel);
         Col c = sel ? th.sel : th.dim;
-        if(!sel && r.kind == 3 && r.label.find("CLOUD") != std::string::npos) c = Col{ 70, 76, 84, 255 };   // cloud slots that cannot be used: dimmer than the rest
+        if(!sel && r.kind == 3 && r.label.find("CLOUD") != std::string::npos) c = Col{ 70, 76, 84, 255 };
+        if(r.kind == PK_SKG_LABEL) c = th.dim;   // cloud slots that cannot be used: dimmer than the rest
         std::string lt = Fit(g_bank, r.label, sc, L.track, labelMax);
         float lw = g_bank.Width(lt, sc, L.track), lx = rtl ? L.W - labelX - lw : labelX;      // right to left: labels sit at the right edge, values / bars at the left
         DrawText(g_bank, lt, lx, cy + cap * 0.5f, sc, L.track, c);
@@ -2288,6 +2418,25 @@ static void DrawSettingsPage()
                 std::string t = Fit(g_bank, r.valText, sc, L.track, valueMax);
                 float w = g_bank.Width(t, sc, L.track);
                 DrawText(g_bank, t, rtl ? L.W - L.pValueR : L.pValueR - w, cy + cap * 0.5f, sc, L.track, c);
+            }
+        }
+        else if(r.kind == PK_SKG_OPTION)
+        {
+            std::string t = Fit(g_bank, Upper(SkgOptionText(r.item)), sc, L.track, valueMax);
+            float w = g_bank.Width(t, sc, L.track);
+            DrawText(g_bank, t, rtl ? L.W - L.pValueR : L.pValueR - w, cy + cap * 0.5f, sc, L.track, c);
+        }
+        else if(r.kind == PK_SKG_SLIDER)
+        {
+            SkgSlider s;
+            if(SkgSliderRead(r.item, s))
+            {
+                float f = (float)(s.value - s.vmin) / (float)(s.vmax - s.vmin); f = f < 0 ? 0 : (f > 1 ? 1 : f);
+                float barL = rtl ? L.W - L.pValueR : L.pValueR - L.pBarW;
+                DrawTicks(barL + L.pBarW, cy, f, th.sel, Col{ 44, 50, 58, 255 }, rtl);
+                char nb[16]; snprintf(nb, sizeof(nb), "%d", s.value);
+                std::string vt = nb; float w = g_bank.Width(vt, sc, L.track);
+                DrawText(g_bank, vt, rtl ? barL + L.pBarW + 0.015f * L.W : barL - 0.015f * L.W - w, cy + cap * 0.5f, sc, L.track, c);
             }
         }
         else if(r.kind == 4)
@@ -2484,7 +2633,14 @@ DECL_HOOKv(MobileMenu_Render, void* self)
             }
             g_pendingRootView = -1; g_returnToMods = false; g_autoBack = false;
         }
-        else if(kind == SK_PAGE) { g_pageRowsTop = NULL; }
+        else if(kind == SK_PAGE)
+        {
+            g_pageRowsTop = NULL;
+            std::string t;
+            if(SkgTitleFor(top, t)) { g_pageTitle = t; g_pageTitleMode = 0; }                       // back on a page that opened SkyGFX / on a SkyGFX page
+            else if(!g_skgPendTitle.empty()) { g_pageTitle = g_skgPendTitle; g_pageTitleMode = 0; SkgRememberTitle(top, g_skgPendTitle); }
+        }
+        g_skgPendTitle.clear();
         LOGI("Screen changed: kind %d, style %d, top %p, class %p", kind, g_style, top, (void*)g_evalVt);
     }
     if(kind == SK_NONE)
