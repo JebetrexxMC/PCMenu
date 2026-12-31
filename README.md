@@ -32,8 +32,8 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
   - Story / stat achievements unlock as soon as a save that already has them is loaded; one-off moments (a casino win,
     a Pay 'n' Spray escape, a perfect dance...) have to happen while PCMenu is running.
   - Unlocks are global (all saves) and kept in `PCMenu/achievements.txt`; delete it to lock them all again.
-  - Icons are not shipped (the PC mod's author does not allow re-uploading its files): copy `achievements.txd` from your
-    own download of the PC mod into `PCMenu/pc/achievements/`. Without it, numbered tiles are drawn.
+  - The Definitive Edition achievement icons are included (`PCMenu/pc/achievements/icons.png`); an `achievements.txd`
+    from the PC mod in the same folder also works if icons.png is removed.
   - `Achievements=0` in the ini switches it all off.
 - Fix: in a long list (Mods / Achievements) the controller selection no longer jumps back to the top every frame.
 
