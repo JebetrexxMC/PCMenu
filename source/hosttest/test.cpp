@@ -758,42 +758,46 @@ int main()
         Reset(); fakeGang = 0; g_pGangWars = NULL; g_toastFrames = 0; Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && g_toastFrames == 0);
         g_pGangWars = &fakeGang; fakeGang = 1; Reset();
 
-        // ---- 1.3.7: the PC map legend: double tap shows / hides it, the stock strip is not drawn under the PC map
+        // ---- 1.3.7: the PC map legend: double tap shows / hides it; the game's own list moves into it (its strip is not drawn)
         {
             static void* blipTex[64]; for(int i = 0; i < 64; ++i) blipTex[i] = (void*)(uintptr_t)(500 + i);
-            static uint8_t arrowCol[24] = { 0 }; arrowCol[4 * 1 + 0] = 220; arrowCol[4 * 1 + 1] = 30; arrowCol[4 * 1 + 2] = 40; arrowCol[4 * 1 + 3] = 255;
-            g_pBlipSpr = blipTex; g_pArrowCol = arrowCol; g_pLegList = NULL; g_pLegCount = NULL; g_pTraces = NULL;
-            static int stockLegend = 0; Radar_DrawLegend = [](int, int, int) { ++stockLegend; };
-            Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && !g_legendOn);
+            static uint8_t arrowCol[24]; memset(arrowCol, 0, sizeof arrowCol); arrowCol[4] = 220; arrowCol[5] = 30; arrowCol[6] = 40; arrowCol[7] = 255;
+            static int16_t list[250]; static uint16_t cnt = 0;
+            static uint8_t tr[250 * 0x30]; memset(tr, 0, sizeof tr);
+            g_pBlipSpr = blipTex; g_pArrowCol = arrowCol; g_pLegList = list; g_pLegCount = &cnt; g_pTraces = tr; fnTraceColour = NULL;
             static const int kinds[] = { 35, 33, 63, 7, 29, 10, 14, 39, 54, 45, 27, 55, 6, 51, 36, 32, 31, 21, 18, 41, 3, -1 };
-            auto stockPass = [&]() { for(int k : kinds) HookOf_Radar_DrawLegend(10, 10, k); };
-            stockLegend = 0; stockPass(); CHECK(stockLegend == 0 && g_legRecN == 22);          // under the PC map: not drawn, kept
-            Frame(false, 0, 0); CHECK(g_legShowN == 22);
+            static int stripSeen = 0;
+            Radar_DrawBlips = [](float) { cnt = 0; for(int k : kinds) list[cnt++] = (int16_t)k; };             // the game fills its list while drawing the blips
+            auto stockMap = [&]() { HookOf_Radar_DrawBlips(1.0f); if(cnt) ++stripSeen; };                    // ... then Menu_MapRender prints it when the counter is not 0
+            MobileMenu_Render = [](void* m) { if(g_kind == SK_ROOT && g_view == VIEW_MAP) { HookOf_Radar_DrawBlips(1.0f); if(cnt) ++stripSeen; } fStockRender(m); };
+            Reset(); Tap(L.cx, rootY(2)); CHECK(g_view == VIEW_MAP && !g_legendOn);
+            stripSeen = 0; Idle(3); CHECK(stripSeen == 0 && g_legRecN == 22 && cnt == 0);                    // taken over: the stock strip has nothing left to print
             float mx = L.W * 0.5f, my = L.H * 0.5f;
-            Frame(true, mx, my); CHECK(seenInStock == 2); Frame(false, mx, my);                   // the first tap is the map's (target)
-            Idle(5); stockPass(); Frame(true, mx + 10, my + 5); CHECK(seenInStock == 0); Frame(false, mx + 10, my + 5); CHECK(g_legendOn);   // the second one: ours, legend up
-            stockPass(); opsBuf.clear(); Frame(false, 0, 0);
+            Frame(true, mx, my); CHECK(seenInStock == 2); Frame(false, mx, my);                               // the first tap is the map's (target)
+            Idle(5); Frame(true, mx + 10, my + 5); CHECK(seenInStock == 0); Frame(false, mx + 10, my + 5); CHECK(g_legendOn);   // the second one: ours, legend up
+            opsBuf.clear(); Frame(false, 0, 0);
             CHECK(opsBuf.find(" 0 0 0 150\n") != std::string::npos && opsBuf.find("S 535 ") != std::string::npos && opsBuf.find("S 503 ") != std::string::npos);   // panel + icons (safe house, player)
-            CHECK(opsBuf.find(" 220 30 40 255\n") != std::string::npos);                         // the destination square / arrow in its colour
-            { stockPass(); Shot("pcmap_legend"); }
-            Idle(40); QuickTap(mx, my); Idle(40); QuickTap(mx, my); CHECK(g_legendOn);              // two slow taps: no toggle
-            Idle(3); QuickTap(mx, my); Idle(3); QuickTap(mx, my); CHECK(!g_legendOn);              // double tap again: hidden
+            CHECK(opsBuf.find(" 220 30 40 255\n") != std::string::npos);                                     // the destination arrow in the game's colour
+            { int e[LEG_MAX]; CHECK(LegendEntries(e) == 22); }
+            tr[0x30 * 4 + 40] = 46; tr[0x30 * 4 + 41] = 2; tr[0x30 * 4 + 42] = 2;                            // a blip the game did not draw (off screen): listed too
+            tr[0x30 * 9 + 40] = 47; tr[0x30 * 9 + 41] = 2; tr[0x30 * 9 + 42] = 1;                            //   marker only: not
+            tr[0x30 * 11 + 40] = 0; tr[0x30 * 11 + 41] = 2 | 8; tr[0x30 * 11 + 42] = 2 | (2 << 2);            //   a friendly character (no sprite): FRIEND
+            tr[0x30 * 12 + 40] = 48; tr[0x30 * 12 + 41] = 0; tr[0x30 * 12 + 42] = 2;                          //   not in use: not
+            { int e[LEG_MAX]; int n = LegendEntries(e); CHECK(n == 24 && e[22] == 46 && e[23] == -3); }
+            { stripSeen = 0; Shot("pcmap_legend"); CHECK(stripSeen == 0); }
+            Idle(40); QuickTap(mx, my); Idle(40); QuickTap(mx, my); CHECK(g_legendOn);                        // two slow taps: no toggle
+            Idle(3); QuickTap(mx, my); Idle(3); QuickTap(mx, my); CHECK(!g_legendOn);                        // double tap again: hidden
+            stripSeen = 0; Idle(2); CHECK(stripSeen == 0);                                                    // (hidden: still no stock strip under the PC map)
             Idle(3); Frame(true, mx, my); Frame(true, mx + 120, my); Frame(false, mx + 120, my); Idle(2); Frame(true, mx + 120, my); Frame(false, mx + 120, my); CHECK(!g_legendOn);   // a drag is not a tap
             Idle(30); QuickTap(L.W * 0.03f, my); Idle(3); QuickTap(L.W * 0.03f, my); CHECK(!g_legendOn);   // outside the frame: nothing
             Idle(30); QuickTap(mx, my); Idle(3); QuickTap(mx, my); CHECK(g_legendOn);
-            MapBackTap(); CHECK(g_view == VIEW_MAIN && !g_legendOn);                               // leaving the map hides it
-            stockLegend = 0; HookOf_Radar_DrawLegend(1, 1, 3); CHECK(stockLegend == 1);            // not on the PC map: the stock legend draws
-            g_cfgMapLegend = false; Reset(); Tap(L.cx, rootY(2)); stockLegend = 0; HookOf_Radar_DrawLegend(1, 1, 3); CHECK(stockLegend == 1);   // MapLegend=0
+            MapBackTap(); CHECK(g_view == VIEW_MAIN && !g_legendOn);                                          // leaving the map hides it
+            g_kind = SK_NONE; HookOf_Radar_DrawBlips(1.0f); CHECK(cnt == 22);                                // not the PC map (the HUD radar): the list is left alone
+            g_cfgMapLegend = false; Reset(); Tap(L.cx, rootY(2)); stripSeen = 0; Idle(2); CHECK(stripSeen > 0);   // MapLegend=0: the stock strip stays
             Idle(30); QuickTap(mx, my); Idle(3); QuickTap(mx, my); CHECK(!g_legendOn);
             g_cfgMapLegend = true; MapBackTap(); Reset();
-            // the fallbacks: the game's legend list, then the blips themselves
-            g_legShowN = 0; g_legRecN = 0; static int16_t list[4] = { 35, 6, -4 }; static uint16_t cnt = 3; g_pLegList = list; g_pLegCount = &cnt;
-            { int e[LEG_MAX]; CHECK(LegendEntries(e) == 3 && e[2] == -4); }
-            g_pLegList = NULL; g_pLegCount = NULL; static uint8_t tr[175 * 0x30]; memset(tr, 0, sizeof tr);
-            tr[0x30 * 4 + 40] = 36; tr[0x30 * 4 + 41] = 2; tr[0x30 * 4 + 42] = 3; tr[0x30 * 9 + 40] = 36; tr[0x30 * 9 + 41] = 2; tr[0x30 * 9 + 42] = 2; g_pTraces = tr;
-            { int e[LEG_MAX]; CHECK(LegendEntries(e) == 2 && e[0] == 36 && e[1] == 3); }
-            g_pTraces = NULL;
-            CHECK(LegendName(35) == "SAFE HOUSE" || !LegendName(35).empty()); CHECK(LegendName(2).empty() && LegendKey(63) && !strcmp(LegendKey(63), "LG_34"));
+            MobileMenu_Render = fStockRender; g_pTraces = NULL; g_pLegList = NULL; g_pLegCount = NULL; g_legRecN = g_legShowN = 0;
+            CHECK(!LegendName(35).empty()); CHECK(LegendName(2).empty() && LegendKey(63) && !strcmp(LegendKey(63), "LG_34"));
         }
     }
 

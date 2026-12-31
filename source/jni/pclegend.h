@@ -1,9 +1,11 @@
 /* 1.3.7: the PC "Map Legend" on the PC map screen.
    The PC game shows (key L) a dark panel over the map: "Map Legend" in the title font and, in two columns, the icon and the name of
    every kind of blip the map shows. Here a DOUBLE TAP inside the map frame shows it, another double tap hides it (MapLegend=0: off).
-   The mobile game draws its own legend as a strip at the bottom left of the map (half of it under the PC frame): CRadar::DrawLegend
-   is hooked, the stock strip is not drawn while the PC map is up and the entries it was asked to draw become the PC panel.
-   The entries come, in this order, from: the stock DrawLegend calls of the frame before / CRadar::MapLegendList / the blips themselves.
+   The mobile game (Menu_MapRender) fills CRadar::MapLegendList while CRadar::DrawBlips draws the blips, then prints that list as a
+   strip at the bottom left of the map (the names with CFont, the icons with CRadar::DrawLegend). 1.3.7a: CRadar::DrawBlips is hooked
+   (PLT): after it the game's list is taken over and its counter set to 0, so the stock strip is not drawn at all and the SAME entries
+   show in the PC panel (1.3.7 hooked DrawLegend, which only draws the icons: the names of the stock strip stayed).
+   To that list the panel adds every other blip in use on the whole map (CRadar::ms_RadarTrace), like the PC map zoomed out.
    Names: the game's LG_xx texts (the same ones the PC legend uses), so they are in the game's language. */
 
 static bool g_cfgMapLegend = true;          // MapLegend=1: double tap on the PC map shows / hides the PC legend (0: no legend, the stock strip stays)
@@ -19,12 +21,15 @@ static uint16_t* g_pLegCount  = NULL;       // CRadar::MapLegendCounter
 static void**    g_pBlipSpr   = NULL;       // CRadar::RadarBlipSprites (CSprite2d = one RwTexture*)
 static uint8_t*  g_pArrowCol  = NULL;       // CRadar::ArrowBlipColour (CRGBA[6], index = -id)
 static uint8_t*  g_pTraces    = NULL;       // CRadar::ms_RadarTrace
+static uint32_t (*fnTraceColour)(uint32_t, uint8_t, uint8_t) = NULL;   // CRadar::GetRadarTraceColour (0xRRGGBBAA)
 static bool      g_legHook    = false;
+static int       g_legTraceN  = 250;        // ms_RadarTrace entries (symbol size / entry size)
+static Col       g_legArrow[6];             // the colours of the -1..-5 entries
 
 static const int LEG_MAX = 96;
-static int g_legRec[LEG_MAX], g_legRecN = 0;      // the stock DrawLegend calls of the frame being drawn
-static int g_legShow[LEG_MAX], g_legShowN = 0;    // ... of the last frame that made any
-static int g_legQuiet = 0;                         // frames without any stock DrawLegend call
+static int g_legRec[LEG_MAX], g_legRecN = 0;      // the game's legend list of the frame being drawn (taken after CRadar::DrawBlips)
+static int g_legShow[LEG_MAX], g_legShowN = 0;    // ... of the last frame that had one
+static int g_legQuiet = 0;                         // frames without a list
 
 static const char* LegendKey(int t)                // CRadar::GetBlipName (PC): sprite id -> LG_xx
 {
@@ -57,11 +62,21 @@ static std::string LegendName(int t)
 
 static void LegendAdd(int* a, int& n, int t) { if(!LegendShows(t) || n >= LEG_MAX) return; for(int i = 0; i < n; ++i) if(a[i] == t) return; a[n++] = t; }
 
-/* the stock legend strip: not drawn under the PC map, its entries are kept for the PC panel */
-DECL_HOOKv(Radar_DrawLegend, int x, int y, int type)
+/* the game's legend list: taken over right after the map blips are drawn, the stock strip then has nothing to print */
+static void LegendTakeList()
 {
-    if(g_cfgMapLegend && PcMapOn()) { LegendAdd(g_legRec, g_legRecN, type); return; }
-    Radar_DrawLegend(x, y, type);
+    if(!g_pLegList || !g_pLegCount) return;
+    uint16_t c = 0; if(!SafeCopy(g_pLegCount, &c, sizeof c) || c == 0) return;
+    int16_t l[250]; if(c > 250) c = 250;
+    if(!SafeCopy(g_pLegList, l, sizeof(int16_t) * c)) return;
+    g_legRecN = 0; for(int i = 0; i < c; ++i) LegendAdd(g_legRec, g_legRecN, l[i]);
+    if(g_pArrowCol) for(int k = 1; k <= 5; ++k) { uint8_t q[4]; if(SafeCopy(g_pArrowCol + 4 * k, q, 4) && q[3]) g_legArrow[k] = Col{ q[0], q[1], q[2], 255 }; }
+    *g_pLegCount = 0;                              // Menu_MapRender: if(MapLegendCounter != 0) { ...the strip... }
+}
+DECL_HOOKv(Radar_DrawBlips, float size)
+{
+    Radar_DrawBlips(size);
+    if(g_cfgMapLegend && g_inRender && PcMapOn()) LegendTakeList();
 }
 static void LegendFrameBegin()                     // MobileMenu::Render: what the last frame's stock legend held
 {
@@ -72,21 +87,37 @@ static void LegendFrameBegin()                     // MobileMenu::Render: what t
 static int LegendEntries(int* out)
 {
     int n = 0;
-    for(int i = 0; i < g_legShowN; ++i) LegendAdd(out, n, g_legShow[i]);
-    if(n == 0 && g_pLegList && g_pLegCount)
+    if(g_legRecN > 0) for(int i = 0; i < g_legRecN; ++i) LegendAdd(out, n, g_legRec[i]);       // the game's own list, this frame
+    else for(int i = 0; i < g_legShowN; ++i) LegendAdd(out, n, g_legShow[i]);
+    if(g_pLegList && g_pLegCount)                  // (no hook: the list as the game left it)
     {
-        uint16_t c = 0; if(SafeCopy(g_pLegCount, &c, sizeof c)) { if(c > LEG_MAX) c = LEG_MAX; int16_t l[LEG_MAX]; if(c && SafeCopy(g_pLegList, l, sizeof(int16_t) * c)) for(int i = 0; i < c; ++i) LegendAdd(out, n, l[i]); }
+        uint16_t c = 0; if(SafeCopy(g_pLegCount, &c, sizeof c)) { if(c > 250) c = 250; int16_t l[250]; if(c && SafeCopy(g_pLegList, l, sizeof(int16_t) * c)) for(int i = 0; i < c; ++i) LegendAdd(out, n, l[i]); }
     }
-    if(n == 0 && g_pTraces)                        // last resort: the sprite blips in use
+    if(g_pTraces)                                  // + every blip in use on the whole map (the game lists only the ones it drew)
     {
         const size_t stride = BYBIT(0x28, 0x30), off = BYBIT(36, 40);
-        for(int i = 0; i < 175; ++i)
+        for(int i = 0; i < g_legTraceN; ++i)
         {
-            uint8_t b[3]; if(!SafeCopy(g_pTraces + stride * (size_t)i + off, b, 3)) break;
-            if((b[1] & 2) && (b[2] & 3) && b[0] > 3) LegendAdd(out, n, b[0]);
+            const uint8_t* t = g_pTraces + stride * (size_t)i;
+            uint8_t b[3]; if(!SafeCopy(t + off, b, 3)) break;
+            if(!(b[1] & 2) || (b[2] & 3) < 2) continue;                    // not in use / marker only
+            int code = b[0];
+            if(code == 0)                                                  // no sprite: CRadar::AddBlipToLegendList(true, ...)
+            {
+                int type = (b[2] >> 2) & 15; bool friendly = (b[1] & 8) != 0;
+                code = (type == 1 || type == 2) ? (friendly ? -3 : -4) : type == 3 ? -2 : type == 4 ? -1 : -5;
+                if(!g_legArrow[-code].a && fnTraceColour)
+                {
+                    uint32_t col = 0; SafeCopy(t, &col, 4);
+                    uint32_t rgba = fnTraceColour(col, b[1] & 1, friendly ? 1 : 0);
+                    g_legArrow[-code] = Col{ (uint8_t)(rgba >> 24), (uint8_t)(rgba >> 16), (uint8_t)(rgba >> 8), 255 };
+                }
+            }
+            if(code == 1 || code == 2 || code == 4) continue;              // white dot / centre / north: never in the legend
+            LegendAdd(out, n, code);
         }
-        if(n > 0) LegendAdd(out, n, 3);            // + the player
     }
+    if(n > 0) LegendAdd(out, n, 3);                // the player is always on the map
     return n;
 }
 
@@ -106,8 +137,7 @@ static void LegendIcon(int t, float x, float cy, float sz)
         if(tex) DrawTex(tex, x, cy - sz * 0.5f, x + sz, cy + sz * 0.5f, 0, 0, 1, 1, COL_WHITE);
         return;
     }
-    Col c = { 255, 255, 255, 255 };                // the PC arrow blips: the colour of the kind, low / high / level in turn
-    if(g_pArrowCol) { uint8_t rgba[4]; if(SafeCopy(g_pArrowCol + 4 * (size_t)(-t), rgba, 4)) c = Col{ rgba[0], rgba[1], rgba[2], 255 }; }
+    Col c = g_legArrow[-t].a ? g_legArrow[-t] : Col{ 255, 255, 255, 255 };   // the PC arrow blips: the colour of the kind, low / high / level in turn
     float cx = x + sz * 0.5f, o = sz * 0.44f, in = sz * 0.31f;
     int phase = (int)((NowMs() / 600) % 3);
     if(phase == 2) { FillRect(cx - o, cy - o, cx + o, cy + o, COL_BLACK); FillRect(cx - in, cy - in, cx + in, cy + in, c); }
@@ -192,7 +222,7 @@ static void LegendFingerUp(float x, float y, bool moved)   // HandleRootTouch, t
 }
 static void LegendReset() { g_legendOn = false; g_legTapUpMs = -100000; g_legSecond = false; g_legDownInside = false; }
 
-static bool HookLoading(const char* what, const char* sym, void* hook, void** orig);   // pcextra.h
+static bool HookAny(const char* what, const char* sym, void* hook, void** orig);   // pcextra.h
 static void LegendInstall()
 {
     if(!g_cfgMapLegend) { LOGI("PC map legend is off (MapLegend=0)"); return; }
@@ -201,7 +231,8 @@ static void LegendInstall()
     g_pBlipSpr  = (void**)aml->GetSym(g_hGame, "_ZN6CRadar16RadarBlipSpritesE");
     g_pArrowCol = (uint8_t*)aml->GetSym(g_hGame, "_ZN6CRadar15ArrowBlipColourE");
     g_pTraces   = (uint8_t*)aml->GetSym(g_hGame, "_ZN6CRadar13ms_RadarTraceE");
-    g_legHook = HookLoading("CRadar::DrawLegend (PC map legend)", "_ZN6CRadar10DrawLegendEiii", (void*)&HookOf_Radar_DrawLegend, (void**)&Radar_DrawLegend);
+    SET_TO(fnTraceColour, aml->GetSym(g_hGame, "_ZN6CRadar19GetRadarTraceColourEjhh"));
+    g_legHook = HookAny("CRadar::DrawBlips (PC map legend: the game's list moves into the panel)", "_ZN6CRadar9DrawBlipsEf", (void*)&HookOf_Radar_DrawBlips, (void**)&Radar_DrawBlips);
     LOGI("PC map legend: list %p, counter %p, blip icons %p, arrow colours %p, blips %p, stock legend hook %s",
          g_pLegList, g_pLegCount, g_pBlipSpr, g_pArrowCol, g_pTraces, g_legHook ? "on (the stock strip is hidden under the PC map)" : "off");
 }

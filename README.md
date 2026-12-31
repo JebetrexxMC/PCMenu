@@ -21,6 +21,14 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.8
+
+- The PC map legend now uses the game's real legend: the list the game builds while drawing the map blips is taken
+  over and shown in the PC panel, so the game's own strip (icons and names at the bottom left) is no longer drawn
+  under the PC map and the two can't get out of sync.
+- More entries: besides the blips on screen, every active blip on the whole map is listed (mission targets, contacts,
+  friends, threats, destination), like the PC. With more than 26 entries the panel uses three columns.
+
 ## New in 1.3.7
 
 - PC Map Legend on the PC map screen: double tap inside the map to show it, double tap again to hide it. Like the PC
