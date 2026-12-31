@@ -29,7 +29,7 @@ static bool  g_cfgProgressBar  = true;    // ProgressBar=1
 static bool  g_cfgLoadMusic    = false;   // LoadingMusic=1: ldsc.mp3 while loading
 static int   g_cfgSplashPreload = 3;      // SplashPreload=1..8: pictures prepared (main thread) per loading screen
 static int   g_cfgSplashFit    = 0;       // SplashFit=Fill | Fit | PC (1.2.3 default Fill: the picture covers the screen, like the reference)
-static bool  g_cfgLoadText     = true;    // LoadingText=1 (1.2.3): the Rust style tip (bottom left) + loading step (bottom right)
+static bool  g_cfgLoadText     = false;   // 1.3.2: the tip / percent texts are removed (LoadingText is ignored)
 
 static void ExtraConfig(const std::string& k, const std::string& v)
 {
@@ -604,63 +604,90 @@ static void MusicStart()
 
 static bool LegalScreen() { uint8_t b = 0; if(g_pLsLegal) SafeCopy(g_pLsLegal, &b, 1); return b != 0; }
 
-/* 1.3.1: where the pictures get prepared. Reverse engineered from the 2.10 arm64 libGTASA.so (binary-based):
-   CLoadingScreen::Init(bool, bool) exists but nothing in the game calls it (no PLT slot, no bl / adr reference: it is inlined
-   away), and RenderSplash loads the stock splashes by itself. The 1.2.0 - 1.3.0 Init hook therefore never ran on 64 bit, no
-   picture was prepared and RenderSplash always fell back to the stock screen. A loading screen really starts in
-   CLoadingScreen::DoPCScreenChange (DoGameState, Menu_DrawLoadScreen) and every frame is drawn on the game thread through
-   CLoadingScreen::DisplayPCScreen (NewChunkLoaded, CheckForPump, LoadingScreen(), the fades and other mods such as ZyZModLoader).
-   So the set is prepared at the start of DoPCScreenChange / DisplayPCScreen, before the game's RwCameraBeginUpdate, on the game
-   thread only. CLoadingScreen::Shutdown marks the end of a loading screen so the next one gets fresh pictures. */
+/* 1.3.1: CLoadingScreen::Init is never called by the 2.10 arm64 game (no PLT slot, no caller: inlined away), RenderSplash loads
+   the stock splashes by itself, a loading screen starts in CLoadingScreen::DoPCScreenChange and every frame goes through
+   CLoadingScreen::DisplayPCScreen on the game thread (binary-based, 2.10 arm64 libGTASA.so).
+   1.3.2: pictures are never read while the game loads. 1.3.1 read them in DisplayPCScreen, in the middle of CFileLoader's
+   level loading, through the game's own RenderWare file layer (RtPNGImageRead -> OS_File); a crash log (32 bit) shows the game's
+   next CFileMgr::ReadLine of data\maps\custom.ipl on a NULL file right after. Now the next loading screen's pictures are loaded
+   AHEAD, one per frame, while a menu is open (MobileMenu::Update: title / pause menu, game thread, no level loading), so RESUME /
+   LOAD GAME / NEW GAME show the PC screen at once instead of black + a late fade. Only a loading screen that starts with nothing
+   ready (game start) loads them in DoPCScreenChange / Init, i.e. before the game opens its files. */
 static std::atomic<int64_t> g_lsPrepMs(-100000);
-static std::atomic<bool>    g_lsEnded(true);
 static std::atomic<int>     g_gameTid(0);
-static bool g_lsBeginHook = false, g_lsDispHook = false, g_lsChangeHook = false, g_lsShutHook = false;
+static bool g_lsReady = false;                               // the set is fresh (not shown by a loading screen yet)
+static int  g_lsWant = 0;                                    // pictures this set should get
+static bool g_lsBeginHook = false, g_lsDispHook = false, g_lsChangeHook = false;
 static void NoteGameThread() { if(!g_gameTid.load()) { g_gameTid.store((int)gettid()); LOGI("game thread: tid %d", (int)gettid()); } }
 static bool OnGameThread()   { int t = g_gameTid.load(); return t == 0 || t == (int)gettid(); }
+static bool LsInUse()        { return NowMs() - g_lsLastMs.load() <= 1500; }   // a loading screen drew in the last 1.5 s
 
-static void LsBegin(const char* from, int64_t gapMs)
+/* game thread, never inside a loading screen: one picture per call (all = finish the set now) */
+static void LsFill(bool all)
+{
+    if(!g_cfgLoadScreen || !OnGameThread() || LsInUse()) return;
+    if(!g_lsScanned) ScanSplashes();
+    if(g_lsAvail.empty()) return;                            // no mobilesc*.png at all: the stock screen stays
+    if(!g_lsReady)                                           // the set was shown (or never made): start a new one
+    {
+        FreeSplashSet();
+        g_lsReady = true; g_lsShown = 0;
+        g_lsWant = std::min(std::min(g_cfgSplashPreload, LS_MAXSET), (int)g_lsAvail.size());
+        if(g_cfgSplashRandom) g_lsSeq = rand() % (int)g_lsAvail.size();
+    }
+    int64_t t0 = NowMs(); int guard = 0;
+    while(g_lsSetN.load() < g_lsWant && guard++ < 64 && !g_lsAvail.empty())
+    {
+        g_lsSeq %= (int)g_lsAvail.size();
+        void* t = LoadSplash(g_lsAvail[g_lsSeq]);
+        if(!t) { g_lsAvail.erase(g_lsAvail.begin() + g_lsSeq); g_lsWant = std::min(g_lsWant, (int)g_lsAvail.size()); continue; }   // unreadable: never tried again
+        int n = g_lsSetN.load(); g_lsSet[n] = t; g_lsSetN.store(n + 1);
+        g_lsSeq = g_cfgSplashRandom ? PickNext(g_lsSeq) : g_lsSeq + 1;
+        if(!all) break;
+    }
+    if(all || g_lsSetN.load() >= g_lsWant)
+        if(!g_lsLogged) { g_lsLogged = true; LOGI("PC loading screen: %d picture(s) ready ahead (%s order, %.1f s each, last step %d ms)", g_lsSetN.load(), g_cfgSplashRandom ? "random" : "sequential", g_cfgSplashSec, (int)(NowMs() - t0)); }
+}
+/* MobileMenu::Update hook (main.cpp): a menu is open, nothing is loading */
+static void LsMenuIdle()
+{
+    if(!g_cfgLoadScreen || !g_lsHook || LsInUse()) return;
+    if(g_lsReady && g_lsSetN.load() >= g_lsWant) return;
+    LsFill(false);
+}
+/* a loading screen starts (before the game opens its files) */
+static void LsBegin(const char* from)
 {
     if(!g_cfgLoadScreen || !OnGameThread()) return;
     int64_t now = NowMs();
-    bool fresh = g_lsEnded.load() || g_lsSetN.load() <= 0 || now - g_lsLastMs.load() > gapMs;
-    if(!fresh || now - g_lsPrepMs.load() < 1500) return;   // the same loading screen (or prepared a moment ago)
-    if(g_lsScanned && g_lsAvail.empty()) return;            // no mobilesc*.png at all: the stock screen stays
+    if(now - g_lsPrepMs.load() < 1500 || LsInUse()) return;          // the same loading screen
     g_lsPrepMs.store(now);
-    g_lsEnded.store(false);
-    MpApi();                                                // 1.2.6: MP looked up before the loading screen draws
-    if(!g_resTried) LoadResources();                        // 1.3.1: the very first loading screen comes before any menu frame (fonts for the texts)
-    int64_t t0 = NowMs();
-    PrepareSplashSet();
-    g_lsStartMs = 0;                                        // the render hook restarts its fade / timer
-    g_lsLastMs.store(-100000);
-    LOGI("PC loading screen: started by %s -> %d picture(s) ready", from, g_lsSetN.load());
-    if(!g_lsLogged) { g_lsLogged = true; LOGI("PC loading screen: %d picture(s) prepared on the game thread in %d ms (%s order, %.1f s each)", g_lsSetN.load(), (int)(NowMs() - t0), g_cfgSplashRandom ? "random" : "sequential", g_cfgSplashSec); }
+    if(!g_lsReady || g_lsSetN.load() < g_lsWant || g_lsSetN.load() == 0) LsFill(true);   // nothing (or not all) ready ahead: finish now
+    g_lsReady = false;                                                // this set is shown now; the menu prepares the next one
+    g_lsStartMs = 0;
+    MpApi();                                                          // 1.2.6: MP looked up before the loading screen draws
+    LOGI("PC loading screen: started by %s, %d picture(s)", from, g_lsSetN.load());
     MusicStart();
 }
 
-/* main thread: the loading screen is about to start (32 bit builds that still call Init) */
+/* main thread: the loading screen is about to start (builds that still call Init) */
 DECL_HOOKv(LS_Init, bool legal, bool dontReload)
 {
     NoteGameThread();
-    LsBegin(legal ? "CLoadingScreen::Init (legal)" : "CLoadingScreen::Init", 500);
+    LsBegin(legal ? "CLoadingScreen::Init (legal)" : "CLoadingScreen::Init");
     LS_Init(legal, dontReload);
 }
 DECL_HOOKv(LS_DoPCScreenChange, unsigned int a, unsigned int b)
 {
     NoteGameThread();
-    LsBegin("CLoadingScreen::DoPCScreenChange", 1500);
+    LsBegin("CLoadingScreen::DoPCScreenChange");
     LS_DoPCScreenChange(a, b);
 }
 DECL_HOOKv(LS_DisplayPCScreen, void)
 {
-    LsBegin("CLoadingScreen::DisplayPCScreen", 1500);      // before the game's RwCameraBeginUpdate: RenderWare objects may be created here
+    // 1.3.2: no file is read here (the game may be in the middle of loading the level): a set made ahead is only marked as shown
+    if(g_lsReady && g_lsSetN.load() > 0 && !LsInUse()) { g_lsReady = false; g_lsStartMs = 0; }
     LS_DisplayPCScreen();
-}
-DECL_HOOKv(LS_Shutdown, bool b)
-{
-    g_lsEnded.store(true);
-    LS_Shutdown(b);
 }
 
 /* loading thread: draw only (no RenderWare object is created or destroyed here) */
@@ -684,8 +711,7 @@ static void DrawPcScreen(int n)
     void* cur = g_lsSet[g_lsShown % n];
     void* nxt = n > 1 ? g_lsSet[(g_lsShown + 1) % n] : NULL;
     FillRect(0, 0, L.W, L.H, COL_BLACK);
-    float fin = std::min(1.0f, (float)(now - g_lsStartMs) / fadeMs);
-    uint8_t ai = (uint8_t)(255.0f * fin);
+    uint8_t ai = 255;                                       // 1.3.2: the picture is there at once (no fade in from black)
     PicRect r = SplashRect(cur);
     DrawSplash(cur, r, ai);
     if(nxt && t > holdMs - fadeMs)
@@ -695,7 +721,7 @@ static void DrawPcScreen(int n)
     }
     DrawVignette(ai);                                       // 1.2.3: the Rust style darker edges / bottom
     if(g_cfgProgressBar) DrawProgressBar(r, ai);
-    DrawLoadText(ai);
+    // 1.3.2: no tip / loading step / percent text (removed on request)
     fnRenderState(RS_ZTEST, (void*)1);
     fnRenderState(RS_ZWRITE, (void*)1);
 }
@@ -772,8 +798,6 @@ static void InstallExtras()
         g_lsInitHook   = HookLoading("CLoadingScreen::Init", "_ZN14CLoadingScreen4InitEbb", (void*)&HookOf_LS_Init, (void**)&LS_Init);
         g_lsChangeHook = HookLoading("CLoadingScreen::DoPCScreenChange", "_ZN14CLoadingScreen16DoPCScreenChangeEjj", (void*)&HookOf_LS_DoPCScreenChange, (void**)&LS_DoPCScreenChange);
         g_lsDispHook   = HookLoading("CLoadingScreen::DisplayPCScreen", "_ZN14CLoadingScreen15DisplayPCScreenEv", (void*)&HookOf_LS_DisplayPCScreen, (void**)&LS_DisplayPCScreen);
-        g_lsShutHook   = HookAny("CLoadingScreen::Shutdown", "_ZN14CLoadingScreen8ShutdownEb", (void*)&HookOf_LS_Shutdown, (void**)&LS_Shutdown)
-                      || HookLoading("CLoadingScreen::Shutdown", "_ZN14CLoadingScreen8ShutdownEb", (void*)&HookOf_LS_Shutdown, (void**)&LS_Shutdown);
         g_lsBeginHook  = g_lsInitHook || g_lsChangeHook || g_lsDispHook;
         if(g_lsBeginHook)                                   // without a game thread entry nothing can be prepared safely: the stock loading screen stays
         {
@@ -782,7 +806,7 @@ static void InstallExtras()
                 g_lsBarHook = HookLoading("CLoadingScreen::RenderLoadingBar", "_ZN14CLoadingScreen16RenderLoadingBarEv", (void*)&HookOf_LS_RenderLoadingBar, (void**)&LS_RenderLoadingBar);
         }
         else LOGI("PC loading screen off: no loading screen start (Init / DoPCScreenChange / DisplayPCScreen) could be hooked");
-        LOGI("Loading screen: percent %p legal %p, init %d, change %d, display %d, shutdown %d, splash %d, bar %d", (void*)g_pLsPercent, (void*)g_pLsLegal, (int)g_lsInitHook, (int)g_lsChangeHook, (int)g_lsDispHook, (int)g_lsShutHook, (int)g_lsHook, (int)g_lsBarHook);
+        LOGI("Loading screen: percent %p legal %p, init %d, change %d, display %d, splash %d, bar %d", (void*)g_pLsPercent, (void*)g_pLsLegal, (int)g_lsInitHook, (int)g_lsChangeHook, (int)g_lsDispHook, (int)g_lsHook, (int)g_lsBarHook);
     }
     else LOGI("PC loading screen switched off (LoadingScreen=0)");
 }

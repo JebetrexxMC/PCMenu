@@ -1495,27 +1495,37 @@ int main()
           g_cfgSplashPreload = 3; g_cfgSplashRandom = false; g_lsSeq = 0; PrepareSplashSet();
           CHECK(g_lsSetN.load() == 3); int s1 = g_lsSeq; PrepareSplashSet(); CHECK(g_lsSetN.load() == 3 && g_lsSeq % (int)g_lsAvail.size() == (s1 + 3) % (int)g_lsAvail.size());   // the next loading screen continues the cycle
           FreeSplashSet(); CHECK(g_lsSetN.load() == 0);
-          // 1.3.1: the 2.10 arm64 game never calls CLoadingScreen::Init; DoPCScreenChange / DisplayPCScreen start the screen
-          { static int changes = 0, displays = 0, shuts = 0, inits = 0;
+          // 1.3.1 / 1.3.2: Init is never called on 2.10 arm64; pictures are made ahead in the menu, never while the game loads
+          { static int changes = 0, displays = 0, inits = 0, reads = 0;
             LS_Init = [](bool, bool) { ++inits; };
             LS_DoPCScreenChange = [](unsigned int, unsigned int) { ++changes; };
             LS_DisplayPCScreen = []() { ++displays; };
-            LS_Shutdown = [](bool) { ++shuts; };
-            bool keepRes = g_resTried; g_resTried = true; g_lsLastMs.store(-100000); g_lsPrepMs.store(-100000); g_lsEnded.store(true); g_gameTid.store(0);
-            g_lsSeq = 0;
-            HookOf_LS_DoPCScreenChange(0, 1);                                                                  // a new loading screen (no Init at all)
-            CHECK(g_lsSetN.load() == 3 && changes == 1 && g_gameTid.load() == (int)gettid());
-            int seq = g_lsSeq;
-            for(int f = 0; f < 5; ++f) { HookOf_LS_DisplayPCScreen(); g_lsLastMs.store(NowMs()); }            // frames of the same screen: no reload
-            CHECK(displays == 5 && g_lsSeq == seq && g_lsSetN.load() == 3);
-            HookOf_LS_Shutdown(false); CHECK(shuts == 1 && g_lsEnded.load());
-            g_lsPrepMs.store(NowMs() - 2000);                                                                   // the next loading screen, later
-            HookOf_LS_DisplayPCScreen();                                                                        // started only through DisplayPCScreen (NewChunkLoaded / another mod)
-            CHECK(g_lsSetN.load() == 3 && g_lsSeq != seq && !g_lsEnded.load());                                 // fresh pictures, the cycle continues
-            seq = g_lsSeq; HookOf_LS_Shutdown(false); g_lsPrepMs.store(NowMs() - 2000);
-            g_gameTid.store((int)gettid() + 1);                                                                 // another thread must never create RenderWare objects
-            HookOf_LS_DisplayPCScreen(); CHECK(g_lsSeq == seq && g_lsEnded.load());
-            g_gameTid.store(0); g_resTried = keepRes; FreeSplashSet(); g_lsEnded.store(true); g_lsLastMs.store(-100000); }
+            fnPngRead = [](const char*) -> void* { ++reads; return dummy; };
+            bool keepHook = g_lsHook; g_lsHook = true;
+            g_lsLastMs.store(-100000); g_lsPrepMs.store(-100000); g_lsReady = false; g_gameTid.store(0); g_lsSeq = 0; FreeSplashSet();
+            // a menu is open: one picture per frame until the set is complete
+            NoteGameThread(); CHECK(g_gameTid.load() == (int)gettid());
+            LsMenuIdle(); CHECK(g_lsSetN.load() == 1 && reads == 1 && g_lsReady);
+            LsMenuIdle(); LsMenuIdle(); CHECK(g_lsSetN.load() == 3 && reads == 3);
+            LsMenuIdle(); CHECK(reads == 3);                                                                   // complete: nothing more
+            // RESUME: DoPCScreenChange uses the ready set at once (no file read)
+            HookOf_LS_DoPCScreenChange(0, 1); CHECK(changes == 1 && reads == 3 && g_lsSetN.load() == 3 && !g_lsReady);
+            for(int f = 0; f < 5; ++f) { HookOf_LS_DisplayPCScreen(); g_lsLastMs.store(NowMs()); }            // the loading frames: never a file read
+            CHECK(displays == 5 && reads == 3 && g_lsSetN.load() == 3);
+            LsMenuIdle(); CHECK(reads == 3 && g_lsSetN.load() == 3);                                           // still in use: the set stays
+            g_lsLastMs.store(NowMs() - 2000);                                                                  // loading is over, back in a menu
+            int seq = g_lsSeq; LsMenuIdle(); CHECK(reads == 4 && g_lsSetN.load() == 1 && g_lsReady && g_lsSeq != seq);   // the next set, the cycle goes on
+            // a loading screen started only through DisplayPCScreen (another mod / NewChunkLoaded): marks the set, reads nothing
+            HookOf_LS_DisplayPCScreen(); CHECK(reads == 4 && !g_lsReady);
+            // game start: nothing ready, DoPCScreenChange (before the game opens files) loads the whole set
+            FreeSplashSet(); g_lsReady = false; g_lsLastMs.store(-100000); g_lsPrepMs.store(-100000);
+            HookOf_LS_DoPCScreenChange(0, 1); CHECK(g_lsSetN.load() == 3 && reads == 7);
+            HookOf_LS_DoPCScreenChange(1, 0); CHECK(reads == 7);                                              // the same loading screen: no reload
+            // another thread never creates RenderWare objects
+            FreeSplashSet(); g_lsReady = false; g_lsLastMs.store(-100000); g_gameTid.store((int)gettid() + 1);
+            LsMenuIdle(); LsFill(true); CHECK(reads == 7 && g_lsSetN.load() == 0);
+            g_gameTid.store(0); g_lsHook = keepHook; FreeSplashSet(); g_lsReady = false; g_lsLastMs.store(-100000);
+            fnPngRead = [](const char*) -> void* { return dummy; }; }
           size_t before = g_lsAvail.size(); fnPngRead = fPng; PrepareSplashSet(); CHECK(g_lsSetN.load() == 0 && g_lsAvail.empty() && before > 0);   // unreadable pictures: stock screen, no crash
           fnFindRasterFmt = NULL; fnRasterCreate = NULL; fnRasterFromImg = NULL; fnTexCreate = NULL; fnImgDestroy = NULL; }
         CHECK(!TransparentBackdrop());                                                               // the opaque build never draws the game frame

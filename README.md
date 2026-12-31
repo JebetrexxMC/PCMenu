@@ -21,6 +21,12 @@ Install one variant only. Both share the AML GUID `net.gtasa.pcmenu`, so AML loa
 4. Settings: `files/TYFMC/TYFMC.PCMENU.ini`. An old `files/PCMenu/pcmenu.ini` is copied there once, and an old
    `files/PCMenu/` folder is still used if `files/TYFMC/PCMenu/` does not exist.
 
+## New in 1.3.2
+
+- RESUME / LOAD GAME / NEW GAME: the PC loading screen is there at once. 1.3.1 drew black, then faded the picture in late, because the pictures were only read when the loading had already started. Now the next loading screen's pictures are loaded ahead, one per frame, while the title / pause menu is open, and the picture shows at full brightness from the first frame (the crossfade between pictures stays).
+- Crash when the game loads (SIGSEGV in `OS_FileGetPosition` with a NULL file, during `CFileMgr::ReadLine` of `data\maps\custom.ipl`): PCMenu no longer reads any file inside `CLoadingScreen::DisplayPCScreen`, i.e. never while the game is loading the level through the same RenderWare file layer. A loading screen that starts with nothing ready loads its pictures in `DoPCScreenChange`, before the game opens its files. The `Shutdown` hook was dropped.
+- The GAMEPLAY TIP and the loading step / percent texts were removed (the loading bar stays). `LoadingText` in the ini is no longer used.
+
 ## New in 1.3.1
 
 - Fixed: the PC loading screen never showed on the 64-bit game (2.10), with or without other mods. Reverse engineered from
