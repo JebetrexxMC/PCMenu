@@ -254,8 +254,70 @@ static void PlaceNameInstall()
     g_placeHook = a && b;
     LOGI("PC map place name: %s", g_placeHook ? "moved into the map frame" : "stock position (hook missing)");
 }
+/* 1.4.2: gang territories on the map. The game (CRadar::DrawRadarGangOverlay, 2.10 = PC) draws a zone only while
+   CGangWars::bGangWarsActive is set and with the colour / RadarMode CTheZones::FillZonesWithGangColours stored when the game
+   was loaded, so a save whose gangs were set by a CLEO script / save editor (or from before "Doberman") shows no boxes at all.
+   In the menu map the boxes are now drawn from the live gang strengths (Ballas, Grove, Vagos, the game's own weighted colour
+   and alpha clamp(sum * 3, 55, 120)); a zone under attack (RadarMode 2) still flashes. GangTerritories=0: stock. */
+static int       g_cfgGangMap = 1;             // GangTerritories=1
+static uint8_t*  g_pZoneInfo = NULL;           // CTheZones::ZoneInfoArray (17 byte CZoneInfo)
+static uint8_t*  g_pNavZone  = NULL;           // CTheZones::NavigationZoneArray (32 byte CZone)
+static uint16_t* g_pNavCount = NULL;
+static uint8_t*  g_pGangR = NULL, *g_pGangG = NULL, *g_pGangB = NULL;
+static uint32_t* g_pTimePause = NULL;
+static bool (*fnCanGangWarHere)(void*) = NULL;
+static void (*fnDrawAreaOnRadar)(const float*, const uint8_t*, bool) = NULL;
+DECL_HOOKv(Radar_DrawGangOverlay, bool inMenu)
+{
+    if(!inMenu || g_cfgGangMap == 0 || !g_pZoneInfo || !g_pNavZone || !g_pNavCount || !fnDrawAreaOnRadar || !g_pGangR) { Radar_DrawGangOverlay(inMenu); return; }
+    int n = *g_pNavCount; if(n > 380) n = 380;
+    int drawn = 0;
+    for(int k = 0; k < n; ++k)
+    {
+        const uint8_t* z = g_pNavZone + (size_t)k * 32;
+        uint16_t zi = 0; memcpy(&zi, z + 0x1c, 2);
+        if(zi == 0 || zi >= 380) continue;                                   // 0 = San Andreas (the whole map)
+        uint8_t* info = g_pZoneInfo + (size_t)zi * 17;
+        int sum = info[0] + info[1] + info[2];                              // GANG_BALLAS, GANG_GROVE, GANG_VAGOS
+        if(sum <= 0) continue;
+        if(fnCanGangWarHere && !fnCanGangWarHere(info)) continue;
+        uint8_t col[4];
+        for(int c = 0; c < 3; ++c)
+        {
+            const uint8_t* tab = c == 0 ? g_pGangR : c == 1 ? g_pGangG : g_pGangB;
+            unsigned acc = tab[0] * info[0] + tab[1] * info[1] + tab[2] * info[2];
+            col[c] = (uint8_t)(acc / (unsigned)sum);
+        }
+        col[3] = (uint8_t)std::min(120, std::max(55, sum * 3));
+        if(((info[0xf] >> 5) & 3) == 2)                                     // a gang war here: flashing, like the game
+        {
+            uint32_t t = g_pTimePause ? *g_pTimePause : (uint32_t)NowMs();
+            col[3] = (uint8_t)((sinf((float)(t & 0x3ff) * 0.0061359233f) * 0.5f + 0.5f) * (float)col[3]);
+        }
+        int16_t x1, y1, x2, y2; memcpy(&x1, z + 0x10, 2); memcpy(&y1, z + 0x12, 2); memcpy(&x2, z + 0x16, 2); memcpy(&y2, z + 0x18, 2);
+        float r[4] = { (float)x1, (float)y2, (float)x2, (float)y1 };       // the game's order (CRect left, top, right, bottom)
+        fnDrawAreaOnRadar(r, col, true);
+        ++drawn;
+    }
+    static int logged = -1; if(logged != drawn) { logged = drawn; LOGI("PC map: %d gang territories drawn", drawn); }
+}
+static void GangMapInstall()
+{
+    if(g_cfgGangMap == 0) { LOGI("Gang territories on the map: stock (GangTerritories=0)"); return; }
+    g_pZoneInfo = (uint8_t*)aml->GetSym(g_hGame, "_ZN9CTheZones13ZoneInfoArrayE");
+    g_pNavZone  = (uint8_t*)aml->GetSym(g_hGame, "_ZN9CTheZones19NavigationZoneArrayE");
+    g_pNavCount = (uint16_t*)aml->GetSym(g_hGame, "_ZN9CTheZones28TotalNumberOfNavigationZonesE");
+    g_pGangR = (uint8_t*)aml->GetSym(g_hGame, "gaGangColoursR"); g_pGangG = (uint8_t*)aml->GetSym(g_hGame, "gaGangColoursG"); g_pGangB = (uint8_t*)aml->GetSym(g_hGame, "gaGangColoursB");
+    g_pTimePause = (uint32_t*)aml->GetSym(g_hGame, "_ZN6CTimer31m_snTimeInMillisecondsPauseModeE");
+    SET_TO(fnCanGangWarHere,  aml->GetSym(g_hGame, "_ZN9CGangWars26CanPlayerStartAGangWarHereEP9CZoneInfo"));
+    SET_TO(fnDrawAreaOnRadar, aml->GetSym(g_hGame, "_ZN6CRadar15DrawAreaOnRadarERK5CRectRK5CRGBAb"));
+    if(!g_pZoneInfo || !g_pNavZone || !g_pNavCount || !g_pGangR || !g_pGangG || !g_pGangB || !fnDrawAreaOnRadar) { LOGI("Gang territories on the map: game data not found, stock"); return; }
+    bool ok = HookAny("CRadar::DrawRadarGangOverlay (map: gang territories from the live gang strengths)", "_ZN6CRadar20DrawRadarGangOverlayEb", (void*)&HookOf_Radar_DrawGangOverlay, (void**)&Radar_DrawGangOverlay);
+    LOGI("Gang territories on the map: %s", ok ? "always drawn (GangTerritories=1)" : "hook missing, stock");
+}
 static void LegendInstall()
 {
+    GangMapInstall();                                                   // 1.4.2
     if(!g_cfgMapLegend) { LOGI("PC map legend is off (MapLegend=0)"); return; }
     g_pLegList  = (int16_t*)aml->GetSym(g_hGame, "_ZN6CRadar13MapLegendListE");
     g_pLegCount = (uint16_t*)aml->GetSym(g_hGame, "_ZN6CRadar16MapLegendCounterE");

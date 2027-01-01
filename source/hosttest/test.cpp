@@ -1832,6 +1832,29 @@ int main()
         g_cfgPcMap = ok0; g_kind = k0; g_view = v0; g_mfMenu = NULL;
     }
 
+    {   // 1.4.2: gang territories in the menu map from the live gang strengths (no gang wars flag, no stored colour needed)
+        printf("S122 1.4.2: gang territories on the map\n");
+        static uint8_t zi[380 * 17], nz[380 * 32]; static uint16_t cnt = 3; static uint8_t R[10] = { 200, 30, 250 }, G[10] = { 0, 200, 200 }, B[10] = { 200, 30, 0 };
+        memset(zi, 0, sizeof(zi)); memset(nz, 0, sizeof(nz));
+        auto setz = [](int k, uint16_t info, int16_t x1, int16_t y1, int16_t x2, int16_t y2) { uint8_t* z = nz + k * 32; memcpy(z + 0x1c, &info, 2); memcpy(z + 0x10, &x1, 2); memcpy(z + 0x12, &y1, 2); memcpy(z + 0x16, &x2, 2); memcpy(z + 0x18, &y2, 2); };
+        setz(0, 0, -3000, -3000, 3000, 3000);                    // San Andreas: never drawn
+        setz(1, 5, 2000, -1700, 2200, -1600); zi[5 * 17 + 1] = 40; // Grove only
+        setz(2, 6, 100, 100, 200, 200);                          // nobody: not drawn
+        g_pZoneInfo = zi; g_pNavZone = nz; g_pNavCount = &cnt; g_pGangR = R; g_pGangG = G; g_pGangB = B; g_pTimePause = NULL; fnCanGangWarHere = NULL;
+        static int calls; static float lastR[4]; static uint8_t lastC[4]; static int orig; calls = 0; orig = 0;
+        fnDrawAreaOnRadar = [](const float* r, const uint8_t* c, bool m) { ++calls; memcpy(lastR, r, 16); memcpy(lastC, c, 4); (void)m; };
+        Radar_DrawGangOverlay = [](bool) { ++orig; };
+        g_cfgGangMap = 1; HookOf_Radar_DrawGangOverlay(true);
+        CHECK(calls == 1 && orig == 0);
+        CHECK(lastC[0] == 30 && lastC[1] == 200 && lastC[2] == 30 && lastC[3] == 120);
+        CHECK(lastR[0] == 2000 && lastR[1] == -1600 && lastR[2] == 2200 && lastR[3] == -1700);
+        HookOf_Radar_DrawGangOverlay(false); CHECK(orig == 1 && calls == 1);    // the HUD radar: stock
+        g_cfgGangMap = 0; HookOf_Radar_DrawGangOverlay(true); CHECK(orig == 2 && calls == 1); g_cfgGangMap = 1;
+        zi[5 * 17 + 1] = 5; zi[5 * 17 + 0] = 5; calls = 0; HookOf_Radar_DrawGangOverlay(true);
+        CHECK(calls == 1 && lastC[3] == 55 && lastC[0] == 115);                  // Ballas + Grove mixed, alpha at least 55
+        g_pZoneInfo = NULL; g_pNavZone = NULL; g_pNavCount = NULL; fnDrawAreaOnRadar = NULL;
+    }
+
     {   // 1.4.0: achievements
         printf("S120 1.4.0: achievements (menu entry, page, rules, file, popup)\n");
         static uint8_t ss[0x9400]; static float stv[400]; static uint8_t hours = 10; static int32_t area = 0; static float turf = 0;

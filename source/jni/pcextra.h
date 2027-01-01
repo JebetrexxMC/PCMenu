@@ -51,6 +51,7 @@ static void ExtraConfig(const std::string& k, const std::string& v)
     else if(k == "NoMenuBorderOnMap")  g_cfgMapNoBorder = i != 0;
     else if(k == "MapFitFrame")        g_cfgMapFit = i != 0;
     else if(k == "MapLegend")          g_cfgMapLegend = i != 0;
+    else if(k == "GangTerritories")    g_cfgGangMap = i;
     else if(k == "FullBackground")     g_cfgFullBg = i != 0;
     else if(k == "FullBackgroundDim")  g_cfgFullBgDim = std::min(255, std::max(0, i));
     else if(k == "FontColorMultiplier")
